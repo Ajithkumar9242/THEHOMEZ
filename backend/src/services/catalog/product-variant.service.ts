@@ -20,6 +20,7 @@ import { UnitModel } from '../../models/unit.model.js';
 import { skuGeneratorService } from './sku-generator.service.js';
 import { UnitValidator, UnitValidationError } from './unit-validator.js';
 import { PartnerAvailabilityService } from '../partner-availability/index.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
 
@@ -700,9 +701,9 @@ export class ProductVariantService {
   public async archiveVariant(
     productId: string,
     variantId: string,
-    userId?: string,
+    userId: string,
   ): Promise<IProductVariantDocument> {
-    if (!Types.ObjectId.isValid(productId) || !Types.ObjectId.isValid(variantId)) {
+    if (!Types.ObjectId.isValid(productId) || !Types.ObjectId.isValid(variantId) || !Types.ObjectId.isValid(userId)) {
       throw new ProductVariantError('Invalid ID format', 'VALIDATION_ERROR', 400);
     }
 
@@ -737,23 +738,20 @@ export class ProductVariantService {
         isActive: true,
       }).session(session);
 
-      const effectiveUserId =
-        userId && Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : variant.productId;
-
       for (const pr of activePricingDocs) {
         await ProductPricingModel.updateOne(
           { _id: pr._id, version: pr.version },
           {
             $set: {
               isActive: false,
-              updatedBy: effectiveUserId,
+              updatedBy: new Types.ObjectId(userId),
             },
             $inc: { version: 1 },
           },
           { session },
         );
 
-        await PriceHistoryModel.create(
+        const [legacyHistory] = await PriceHistoryModel.create(
           [
             {
               pricingId: pr._id,
@@ -777,9 +775,46 @@ export class ProductVariantService {
                 pricePaise: t.pricePaise,
               })),
               changeReason: 'Variant archived: cascade pricing deactivation',
-              changedBy: effectiveUserId,
+              changedBy: new Types.ObjectId(userId),
             },
           ],
+          { session },
+        );
+
+        if (!legacyHistory) {
+          throw new ProductVariantError(
+            'Failed to record price history during cascade pricing deactivation',
+            'PRICE_HISTORY_CREATION_FAILED',
+            500,
+          );
+        }
+
+        // Record canonical audit event in audit_logs
+        await AuditLogService.recordEvent(
+          {
+            action: 'PRICING_DEACTIVATED',
+            actor: {
+              id: userId,
+              type: 'STAFF',
+            },
+            target: {
+              entityType: 'PRICING',
+              entityId: pr._id.toString(),
+              label: `Pricing cascade deactivation for variant ${variant._id.toString()} (product ${productId})`,
+            },
+            reason: 'Variant archived: cascade pricing deactivation',
+            changes: [
+              {
+                field: 'isActive',
+                oldValue: true,
+                newValue: false,
+              },
+            ],
+            source: {
+              collection: 'price_history',
+              id: legacyHistory._id.toString(),
+            },
+          },
           { session },
         );
       }
@@ -787,7 +822,7 @@ export class ProductVariantService {
       // Cascade deactivation to all active partner availability records for this variant
       await this.partnerAvailabilityService.deactivateAvailabilityForVariant(
         variant._id.toString(),
-        effectiveUserId.toString(),
+        userId,
         session,
       );
 

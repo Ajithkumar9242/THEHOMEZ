@@ -16,6 +16,7 @@ import {
 import { ServiceAreaModel, type IServiceAreaDocument } from '../../models/service-area.model.js';
 import { RefreshTokenModel } from '../../models/refresh-token.model.js';
 import { CustomerAuditLogModel } from '../../models/customer-audit-log.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
 import { AdminCustomerError } from './admin-customer.errors.js';
@@ -418,8 +419,8 @@ export class AdminCustomerService {
         );
       }
 
-      // Record immutable audit log
-      await CustomerAuditLogModel.create(
+      // Record immutable legacy audit log for backward compatibility
+      const [legacyAudit] = await CustomerAuditLogModel.create(
         [
           {
             staffUserId: new Types.ObjectId(staffUser.id),
@@ -434,6 +435,47 @@ export class AdminCustomerService {
             },
           },
         ],
+        { session },
+      );
+
+      if (!legacyAudit) {
+        throw new AdminCustomerError(
+          'Failed to record legacy customer audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'CUSTOMER_STATUS_CHANGED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'CUSTOMER',
+            entityId: customerObjectId.toString(),
+          },
+          reason: input.reason.trim(),
+          changes: [
+            {
+              field: 'status',
+              oldValue: previousStatus,
+              newValue: input.status,
+            },
+          ],
+          metadata: {
+            staffEmail: staffUser.email,
+            staffPhone: staffUser.phone, // PII redaction pipeline automatically strips staffPhone
+          },
+          source: {
+            collection: 'customer_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
         { session },
       );
     });
@@ -509,8 +551,8 @@ export class AdminCustomerService {
       customer.markModified('metadata');
       await customer.save({ session });
 
-      // Record immutable audit log
-      await CustomerAuditLogModel.create(
+      // Record immutable legacy audit log for backward compatibility
+      const [legacyAudit] = await CustomerAuditLogModel.create(
         [
           {
             staffUserId: new Types.ObjectId(staffUser.id),
@@ -526,6 +568,48 @@ export class AdminCustomerService {
             },
           },
         ],
+        { session },
+      );
+
+      if (!legacyAudit) {
+        throw new AdminCustomerError(
+          'Failed to record legacy customer audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: input.isB2B ? 'CUSTOMER_B2B_VERIFIED' : 'CUSTOMER_B2B_REVOKED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'CUSTOMER',
+            entityId: customerObjectId.toString(),
+          },
+          reason: input.reason.trim(),
+          changes: [
+            {
+              field: 'isB2B',
+              oldValue: !input.isB2B,
+              newValue: input.isB2B,
+            },
+          ],
+          metadata: {
+            companyName: input.companyName,
+            gstin: input.gstin,
+            staffEmail: staffUser.email,
+          },
+          source: {
+            collection: 'customer_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
         { session },
       );
     });

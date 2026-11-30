@@ -22,6 +22,7 @@ import { ServiceAreaModel, type IServiceAreaDocument } from '../../models/servic
 import { UserModel } from '../../models/user.model.js';
 import { RefreshTokenModel } from '../../models/refresh-token.model.js';
 import { PartnerAuditLogModel } from '../../models/partner-audit-log.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { StorageCleanupTriggerReason } from '../../models/storage-cleanup-job.model.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
@@ -339,8 +340,8 @@ export class AdminPartnerService {
         );
       }
 
-      // Record immutable lifecycle audit entry
-      await PartnerAuditLogModel.create(
+      // Record immutable legacy lifecycle audit entry for backward compatibility
+      const [legacyAudit] = await PartnerAuditLogModel.create(
         [
           {
             partnerId: partnerObjectId,
@@ -355,6 +356,47 @@ export class AdminPartnerService {
             },
           },
         ],
+        { session },
+      );
+
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_STATUS_CHANGED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'PARTNER',
+            entityId: partnerObjectId.toString(),
+          },
+          reason: input.reason.trim(),
+          changes: [
+            {
+              field: 'status',
+              oldValue: currentStatus,
+              newValue: targetStatus,
+            },
+          ],
+          metadata: {
+            staffEmail: staffUser.email,
+            staffPhone: staffUser.phone, // PII redaction pipeline automatically strips staffPhone
+          },
+          source: {
+            collection: 'partner_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
         { session },
       );
     });
@@ -543,7 +585,7 @@ export class AdminPartnerService {
           );
 
           // 4. Record operator credentials update audit log
-          await PartnerAuditLogModel.create(
+          const [legacyCredsAudit] = await PartnerAuditLogModel.create(
             [
               {
                 partnerId: partnerObjectId,
@@ -567,8 +609,42 @@ export class AdminPartnerService {
             { session },
           );
 
+          if (!legacyCredsAudit) {
+            throw new AdminPartnerError(
+              'Failed to record legacy operator credentials audit log',
+              'LEGACY_AUDIT_CREATION_FAILED',
+              500,
+            );
+          }
+
+          await AuditLogService.recordEvent(
+            {
+              action: 'PARTNER_OPERATOR_CREDENTIALS_UPDATED',
+              actor: {
+                id: staffUser.id,
+                type: 'STAFF',
+                email: staffUser.email,
+              },
+              target: {
+                entityType: 'PARTNER',
+                entityId: partnerObjectId.toString(),
+                label: 'Operator credentials synchronized and sessions revoked',
+              },
+              reason: input.reason.trim(),
+              changes: [],
+              metadata: {
+                staffEmail: staffUser.email,
+              },
+              source: {
+                collection: 'partner_audit_logs',
+                id: legacyCredsAudit._id.toString(),
+              },
+            },
+            { session },
+          );
+
           // 5. Record partner profile update audit log
-          await PartnerAuditLogModel.create(
+          const [legacyProfileAudit] = await PartnerAuditLogModel.create(
             [
               {
                 partnerId: partnerObjectId,
@@ -585,6 +661,53 @@ export class AdminPartnerService {
             ],
             { session },
           );
+
+          if (!legacyProfileAudit) {
+            throw new AdminPartnerError(
+              'Failed to record legacy partner profile audit log',
+              'LEGACY_AUDIT_CREATION_FAILED',
+              500,
+            );
+          }
+
+          const safeProfileFields = [
+            'businessName',
+            'legalName',
+            'email',
+            'deliveryMode',
+          ] as const;
+          const canonicalProfileChanges = safeProfileFields
+            .filter((f) => input[f] !== undefined)
+            .map((f) => ({
+              field: f,
+              oldValue: previousState[f] as any,
+              newValue: newState[f] as any,
+            }));
+
+          await AuditLogService.recordEvent(
+            {
+              action: 'PARTNER_PROFILE_UPDATED',
+              actor: {
+                id: staffUser.id,
+                type: 'STAFF',
+                email: staffUser.email,
+              },
+              target: {
+                entityType: 'PARTNER',
+                entityId: partnerObjectId.toString(),
+              },
+              reason: input.reason.trim(),
+              changes: canonicalProfileChanges,
+              metadata: {
+                staffEmail: staffUser.email,
+              },
+              source: {
+                collection: 'partner_audit_logs',
+                id: legacyProfileAudit._id.toString(),
+              },
+            },
+            { session },
+          );
         } else {
           // Standard dispatch contact update without operator sync
           const updatedPartner = await PartnerModel.findByIdAndUpdate(
@@ -598,7 +721,7 @@ export class AdminPartnerService {
           }
 
           // Record partner profile update audit log
-          await PartnerAuditLogModel.create(
+          const [legacyProfileAudit] = await PartnerAuditLogModel.create(
             [
               {
                 partnerId: partnerObjectId,
@@ -613,6 +736,53 @@ export class AdminPartnerService {
                 },
               },
             ],
+            { session },
+          );
+
+          if (!legacyProfileAudit) {
+            throw new AdminPartnerError(
+              'Failed to record legacy partner profile audit log',
+              'LEGACY_AUDIT_CREATION_FAILED',
+              500,
+            );
+          }
+
+          const safeProfileFields = [
+            'businessName',
+            'legalName',
+            'email',
+            'deliveryMode',
+          ] as const;
+          const canonicalProfileChanges = safeProfileFields
+            .filter((f) => input[f] !== undefined)
+            .map((f) => ({
+              field: f,
+              oldValue: previousState[f] as any,
+              newValue: newState[f] as any,
+            }));
+
+          await AuditLogService.recordEvent(
+            {
+              action: 'PARTNER_PROFILE_UPDATED',
+              actor: {
+                id: staffUser.id,
+                type: 'STAFF',
+                email: staffUser.email,
+              },
+              target: {
+                entityType: 'PARTNER',
+                entityId: partnerObjectId.toString(),
+              },
+              reason: input.reason.trim(),
+              changes: canonicalProfileChanges,
+              metadata: {
+                staffEmail: staffUser.email,
+              },
+              source: {
+                collection: 'partner_audit_logs',
+                id: legacyProfileAudit._id.toString(),
+              },
+            },
             { session },
           );
         }
@@ -852,24 +1022,62 @@ export class AdminPartnerService {
     // 5. Emit mandatory PARTNER_DOCUMENT_ACCESSED audit event
     // If audit logging fails, do not return a successful download URL
     try {
-      await PartnerAuditLogModel.create({
-        partnerId: partner._id,
-        staffUserId: new Types.ObjectId(staffUser.id),
+      const [legacyAudit] = await PartnerAuditLogModel.create([
+        {
+          partnerId: partner._id,
+          staffUserId: new Types.ObjectId(staffUser.id),
+          action: 'PARTNER_DOCUMENT_ACCESSED',
+          previousState: {},
+          newState: {
+            documentId: doc._id,
+            documentType: doc.documentType,
+            originalFilename: doc.originalFilename,
+            expiresAt: signedResult.expiresAt,
+            ttlSeconds,
+          },
+          reason: `KYC document ${doc.documentType} accessed by staff user`,
+          metadata: {
+            staffEmail: staffUser.email,
+            ipAddress: auditMetadata?.ipAddress,
+            userAgent: auditMetadata?.userAgent,
+            correlationId: auditMetadata?.correlationId,
+          },
+        },
+      ]);
+
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      await AuditLogService.recordEvent({
         action: 'PARTNER_DOCUMENT_ACCESSED',
-        previousState: {},
-        newState: {
-          documentId: doc._id,
-          documentType: doc.documentType,
-          originalFilename: doc.originalFilename,
-          expiresAt: signedResult.expiresAt,
-          ttlSeconds,
+        actor: {
+          id: staffUser.id,
+          type: 'STAFF',
+          email: staffUser.email,
+        },
+        target: {
+          entityType: 'PARTNER',
+          entityId: partnerObjectId.toString(),
+          label: `KYC Document: ${doc.documentType}`,
         },
         reason: `KYC document ${doc.documentType} accessed by staff user`,
+        changes: [],
         metadata: {
+          documentType: doc.documentType,
+          originalFilename: doc.originalFilename,
           staffEmail: staffUser.email,
           ipAddress: auditMetadata?.ipAddress,
           userAgent: auditMetadata?.userAgent,
           correlationId: auditMetadata?.correlationId,
+        },
+        source: {
+          collection: 'partner_audit_logs',
+          id: legacyAudit._id.toString(),
         },
       });
     } catch (auditErr) {
@@ -929,95 +1137,115 @@ export class AdminPartnerService {
 
     const now = new Date();
 
-    // 3. Atomically soft-delete document in MongoDB (ensuring isDeleted is not already true)
-    const updateResult = await PartnerModel.updateOne(
-      {
-        _id: partnerObjectId,
-        'documents._id': docObjectId,
-        'documents.isDeleted': { $ne: true },
-      },
-      {
-        $set: {
-          'documents.$.isDeleted': true,
-          'documents.$.deletedAt': now,
-          'documents.$.deletedBy': staffObjectId,
-        },
-      },
-    );
-
-    if (updateResult.modifiedCount === 0) {
-      // Concurrently deleted by another request
-      throw new AdminPartnerError(
-        'Document has already been deleted',
-        'DOCUMENT_ALREADY_DELETED',
-        400,
-      );
-    }
-
-    // 4. Emit mandatory PARTNER_DOCUMENT_DELETED audit event
-    try {
-      await PartnerAuditLogModel.create({
-        partnerId: partner._id,
-        staffUserId: staffObjectId,
-        action: 'PARTNER_DOCUMENT_DELETED',
-        previousState: {
-          documentId: doc._id.toString(),
-          documentType: doc.documentType,
-          isDeleted: false,
-          status: doc.status,
-          scanStatus: doc.scanStatus,
-        },
-        newState: {
-          documentId: doc._id.toString(),
-          documentType: doc.documentType,
-          isDeleted: true,
-          deletedAt: now.toISOString(),
-          deletedBy: staffObjectId.toString(),
-        },
-        reason: `KYC document ${doc.documentType} soft-deleted by staff user`,
-        metadata: {
-          staffEmail: staffUser.email,
-          ipAddress: auditMetadata?.ipAddress,
-          userAgent: auditMetadata?.userAgent,
-          correlationId: auditMetadata?.correlationId,
-        },
-      });
-    } catch (auditErr) {
-      logger.error(
-        { err: auditErr, partnerId, docId },
-        'AdminPartnerService: Mandatory PARTNER_DOCUMENT_DELETED audit log creation failed. Rolling back soft deletion.',
-      );
-
-      // Rollback soft-delete state to preserve audit immutability invariant
-      try {
-        await PartnerModel.updateOne(
-          {
-            _id: partnerObjectId,
-            'documents._id': docObjectId,
-          },
-          {
-            $set: {
-              'documents.$.isDeleted': false,
-            },
-            $unset: {
-              'documents.$.deletedAt': 1,
-              'documents.$.deletedBy': 1,
+    // 3. Atomically soft-delete document in MongoDB and record audit logs in transaction
+    await withTransaction(async (session) => {
+      const updateResult = await PartnerModel.updateOne(
+        {
+          _id: partnerObjectId,
+          documents: {
+            $elemMatch: {
+              _id: docObjectId,
+              isDeleted: { $ne: true },
             },
           },
-        );
-      } catch (rollbackErr) {
-        logger.error(
-          { err: rollbackErr, partnerId, docId },
-          'AdminPartnerService: Failed to rollback document soft deletion after audit log creation failure.',
+        },
+        {
+          $set: {
+            'documents.$.isDeleted': true,
+            'documents.$.deletedAt': now,
+            'documents.$.deletedBy': staffObjectId,
+          },
+        },
+        { session },
+      );
+
+      if (updateResult.modifiedCount === 0) {
+        // Concurrently deleted by another request
+        throw new AdminPartnerError(
+          'Document has already been deleted',
+          'DOCUMENT_ALREADY_DELETED',
+          400,
         );
       }
 
-      throw new AdminPartnerError(
-        'Failed to record document deletion audit trail',
-        'AUDIT_LOG_FAILED',
-        500,
+      // 4. Emit mandatory PARTNER_DOCUMENT_DELETED audit events
+      const [legacyAudit] = await PartnerAuditLogModel.create(
+        [
+          {
+            partnerId: partner._id,
+            staffUserId: staffObjectId,
+            action: 'PARTNER_DOCUMENT_DELETED',
+            previousState: {
+              documentId: doc._id.toString(),
+              documentType: doc.documentType,
+              isDeleted: false,
+              status: doc.status,
+              scanStatus: doc.scanStatus,
+            },
+            newState: {
+              documentId: doc._id.toString(),
+              documentType: doc.documentType,
+              isDeleted: true,
+              deletedAt: now.toISOString(),
+              deletedBy: staffObjectId.toString(),
+            },
+            reason: `KYC document ${doc.documentType} soft-deleted by staff user`,
+            metadata: {
+              staffEmail: staffUser.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+          },
+        ],
+        { session },
       );
-    }
+
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_DOCUMENT_DELETED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'PARTNER',
+            entityId: partnerObjectId.toString(),
+            label: `KYC Document: ${doc.documentType}`,
+          },
+          reason: `KYC document ${doc.documentType} soft-deleted by staff user`,
+          changes: [
+            {
+              field: 'isDeleted',
+              oldValue: false,
+              newValue: true,
+            },
+          ],
+          metadata: {
+            documentType: doc.documentType,
+            originalFilename: doc.originalFilename,
+            staffEmail: staffUser.email,
+            ipAddress: auditMetadata?.ipAddress,
+            userAgent: auditMetadata?.userAgent,
+            correlationId: auditMetadata?.correlationId,
+          },
+          source: {
+            collection: 'partner_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
+        { session },
+      );
+    });
 
     // 5. Schedule storage cleanup job via dual-layer queue (MongoDB + WAL fallback)
     try {
@@ -1108,179 +1336,212 @@ export class AdminPartnerService {
 
     const now = new Date();
 
-    // 4. Atomic document state mutation:
-    // Sets manualSecurityReview fields WITHOUT altering doc.scanStatus
-    const updateResult = await PartnerModel.updateOne(
-      {
-        _id: partnerObjectId,
-        'documents._id': docObjectId,
-        'documents.isDeleted': { $ne: true },
-        'documents.scanStatus': {
-          $in: [DocumentScanStatus.SCAN_UNAVAILABLE, DocumentScanStatus.SCAN_FAILED],
-        },
-        'documents.manualSecurityReview.status': { $ne: ManualSecurityReviewStatus.APPROVED },
-      },
-      {
-        $set: {
-          'documents.$.manualSecurityReview.status': ManualSecurityReviewStatus.APPROVED,
-          'documents.$.manualSecurityReview.reviewedBy': staffObjectId,
-          'documents.$.manualSecurityReview.reviewedAt': now,
-          'documents.$.manualSecurityReview.reason': reason,
-        },
-      },
-    );
+    let finalDocDto!: IPartnerDocumentDto;
 
-    if (updateResult.modifiedCount === 0) {
-      throw new AdminPartnerError(
-        'Manual security review could not be applied due to a concurrent update or conflicting document state',
-        'SECURITY_OVERRIDE_CONFLICT',
-        409,
+    // 4. Atomic document state mutation and audit logging in transaction:
+    await withTransaction(async (session) => {
+      const freshPartner = await PartnerModel.findById(partnerObjectId).session(session);
+      if (!freshPartner) {
+        throw new AdminPartnerError('Partner not found', 'PARTNER_NOT_FOUND', 404);
+      }
+      const freshDoc = (freshPartner.documents ?? []).find(
+        (d) => d._id.toString() === docObjectId.toString(),
       );
-    }
+      if (!freshDoc || freshDoc.isDeleted) {
+        throw new AdminPartnerError('Document not found', 'DOCUMENT_NOT_FOUND', 404);
+      }
 
-    // 5. Emit mandatory PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED audit event
-    try {
-      await PartnerAuditLogModel.create({
-        partnerId: partner._id,
-        staffUserId: staffObjectId,
-        action: 'PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED',
-        previousState: {
-          documentId: doc._id.toString(),
-          documentType: doc.documentType,
-          scanStatus: doc.scanStatus,
-          manualSecurityReview: {
-            status: doc.manualSecurityReview?.status ?? ManualSecurityReviewStatus.NOT_REVIEWED,
-            reviewedBy: doc.manualSecurityReview?.reviewedBy?.toString(),
-            reviewedAt: doc.manualSecurityReview?.reviewedAt
-              ? new Date(doc.manualSecurityReview.reviewedAt).toISOString()
-              : undefined,
-            reason: doc.manualSecurityReview?.reason,
-          },
-        },
-        newState: {
-          documentId: doc._id.toString(),
-          documentType: doc.documentType,
-          scanStatus: doc.scanStatus,
-          manualSecurityReview: {
-            status: ManualSecurityReviewStatus.APPROVED,
-            reviewedBy: staffObjectId.toString(),
-            reviewedAt: now.toISOString(),
-            reason,
-          },
-        },
-        reason,
-        metadata: {
-          staffEmail: staffUser.email,
-          ipAddress: auditMetadata?.ipAddress,
-          userAgent: auditMetadata?.userAgent,
-          correlationId: auditMetadata?.correlationId,
-        },
-      });
-    } catch (auditErr) {
-      logger.error(
-        { err: auditErr, partnerId, docId },
-        'AdminPartnerService: Mandatory PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED audit log creation failed. Rolling back override.',
-      );
-
-      // Rollback manual security review state to preserve audit immutability invariant
-      try {
-        const rollbackFilter: Record<string, unknown> = {
-          _id: partnerObjectId,
-          'documents._id': docObjectId,
-          'documents.manualSecurityReview.status': ManualSecurityReviewStatus.APPROVED,
-          'documents.manualSecurityReview.reviewedAt': now,
-        };
-
-        const rollbackSet: Record<string, unknown> = {
-          'documents.$.manualSecurityReview.status':
-            doc.manualSecurityReview?.status ?? ManualSecurityReviewStatus.NOT_REVIEWED,
-        };
-        const rollbackUnset: Record<string, unknown> = {};
-
-        if (doc.manualSecurityReview?.reviewedBy) {
-          rollbackSet['documents.$.manualSecurityReview.reviewedBy'] = doc.manualSecurityReview.reviewedBy;
-        } else {
-          rollbackUnset['documents.$.manualSecurityReview.reviewedBy'] = 1;
-        }
-
-        if (doc.manualSecurityReview?.reviewedAt) {
-          rollbackSet['documents.$.manualSecurityReview.reviewedAt'] = doc.manualSecurityReview.reviewedAt;
-        } else {
-          rollbackUnset['documents.$.manualSecurityReview.reviewedAt'] = 1;
-        }
-
-        if (doc.manualSecurityReview?.reason) {
-          rollbackSet['documents.$.manualSecurityReview.reason'] = doc.manualSecurityReview.reason;
-        } else {
-          rollbackUnset['documents.$.manualSecurityReview.reason'] = 1;
-        }
-
-        const rollbackUpdate: Record<string, unknown> = {
-          $set: rollbackSet,
-        };
-        if (Object.keys(rollbackUnset).length > 0) {
-          rollbackUpdate.$unset = rollbackUnset;
-        }
-
-        const rollbackResult = await PartnerModel.updateOne(rollbackFilter, rollbackUpdate);
-        if (rollbackResult.modifiedCount === 0) {
-          logger.error(
-            {
-              partnerId: partnerObjectId.toString(),
-              docId: docObjectId.toString(),
-              matchedCount: rollbackResult.matchedCount,
-              modifiedCount: rollbackResult.modifiedCount,
-            },
-            'AdminPartnerService: Rollback could not be applied because document state was concurrently modified or no longer matches override state',
-          );
-        }
-      } catch (rollbackErr) {
-        logger.error(
-          { err: rollbackErr, partnerId, docId },
-          'AdminPartnerService: Failed to rollback manual security override after audit log failure',
+      if (freshDoc.scanStatus === DocumentScanStatus.INFECTED) {
+        throw new AdminPartnerError(
+          'Infected documents cannot be manually overridden',
+          'DOCUMENT_QUARANTINED',
+          403,
+        );
+      }
+      if (freshDoc.scanStatus === DocumentScanStatus.PENDING_SCAN) {
+        throw new AdminPartnerError(
+          'Cannot override document while malware scan is pending',
+          'DOCUMENT_SCAN_PENDING',
+          400,
+        );
+      }
+      if (freshDoc.scanStatus === DocumentScanStatus.CLEAN) {
+        throw new AdminPartnerError(
+          'Document scan status is already clean and does not require an override',
+          'SCAN_OVERRIDE_NOT_PERMITTED',
+          400,
+        );
+      }
+      if (freshDoc.manualSecurityReview?.status === ManualSecurityReviewStatus.APPROVED) {
+        throw new AdminPartnerError(
+          'Manual security review has already been approved for this document',
+          'SECURITY_OVERRIDE_ALREADY_GRANTED',
+          400,
         );
       }
 
-      throw new AdminPartnerError(
-        'Failed to record manual security override audit trail',
-        'AUDIT_LOG_FAILED',
-        500,
-      );
-    }
+      const previousReviewStatus =
+        freshDoc.manualSecurityReview?.status ?? ManualSecurityReviewStatus.NOT_REVIEWED;
 
-    // 6. Return sanitized updated document DTO (no storageKey, no private URLs)
-    const updatedDocDto: IPartnerDocumentDto = {
-      id: doc._id.toString(),
-      documentType: doc.documentType,
-      originalFilename: doc.originalFilename,
-      mimeType: doc.mimeType,
-      fileSizeBytes: doc.fileSizeBytes,
-      sha256Hash: doc.sha256Hash,
-      uploadedAt: new Date(doc.uploadedAt).toISOString(),
-      uploadedBy: doc.uploadedBy ? doc.uploadedBy.toString() : '',
-      status: doc.status,
-      rejectionReason: doc.rejectionReason ?? null,
-      reviewedAt: doc.reviewedAt ? new Date(doc.reviewedAt).toISOString() : null,
-      reviewedBy: doc.reviewedBy ? doc.reviewedBy.toString() : null,
-      expiresAt: doc.expiresAt ? new Date(doc.expiresAt).toISOString() : null,
-      scanStatus: doc.scanStatus,
-      scanGeneration: doc.scanGeneration ?? 1,
-      scannedAt: doc.scannedAt ? new Date(doc.scannedAt).toISOString() : null,
-      scanDetails: doc.scanDetails as IPartnerDocumentDto['scanDetails'],
-      manualSecurityReview: {
-        status: ManualSecurityReviewStatus.APPROVED,
-        reviewedBy: staffObjectId.toString(),
-        reviewedAt: now.toISOString(),
-        reason,
-      },
-      notes: doc.notes ?? null,
-      isDeleted: false,
-      deletedAt: null,
-      deletedBy: null,
-    };
+      const reviewStatusCondition =
+        previousReviewStatus === ManualSecurityReviewStatus.NOT_REVIEWED
+          ? { $in: [null, undefined, ManualSecurityReviewStatus.NOT_REVIEWED] }
+          : previousReviewStatus;
+
+      const updateResult = await PartnerModel.updateOne(
+        {
+          _id: partnerObjectId,
+          documents: {
+            $elemMatch: {
+              _id: docObjectId,
+              isDeleted: { $ne: true },
+              scanStatus: {
+                $in: [DocumentScanStatus.SCAN_UNAVAILABLE, DocumentScanStatus.SCAN_FAILED],
+              },
+              'manualSecurityReview.status': reviewStatusCondition,
+            },
+          },
+        },
+        {
+          $set: {
+            'documents.$.manualSecurityReview.status': ManualSecurityReviewStatus.APPROVED,
+            'documents.$.manualSecurityReview.reviewedBy': staffObjectId,
+            'documents.$.manualSecurityReview.reviewedAt': now,
+            'documents.$.manualSecurityReview.reason': reason,
+          },
+        },
+        { session },
+      );
+
+      if (updateResult.modifiedCount === 0) {
+        throw new AdminPartnerError(
+          'Manual security review could not be applied due to a concurrent update or conflicting document state',
+          'SECURITY_OVERRIDE_CONFLICT',
+          409,
+        );
+      }
+
+      // 5. Emit mandatory PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED audit events
+      const [legacyAudit] = await PartnerAuditLogModel.create(
+        [
+          {
+            partnerId: partner._id,
+            staffUserId: staffObjectId,
+            action: 'PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED',
+            previousState: {
+              documentId: freshDoc._id.toString(),
+              documentType: freshDoc.documentType,
+              scanStatus: freshDoc.scanStatus,
+              manualSecurityReview: {
+                status: previousReviewStatus,
+                reviewedBy: freshDoc.manualSecurityReview?.reviewedBy?.toString(),
+                reviewedAt: freshDoc.manualSecurityReview?.reviewedAt
+                  ? new Date(freshDoc.manualSecurityReview.reviewedAt).toISOString()
+                  : undefined,
+                reason: freshDoc.manualSecurityReview?.reason,
+              },
+            },
+            newState: {
+              documentId: freshDoc._id.toString(),
+              documentType: freshDoc.documentType,
+              scanStatus: freshDoc.scanStatus,
+              manualSecurityReview: {
+                status: ManualSecurityReviewStatus.APPROVED,
+                reviewedBy: staffObjectId.toString(),
+                reviewedAt: now.toISOString(),
+                reason,
+              },
+            },
+            reason,
+            metadata: {
+              staffEmail: staffUser.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+          },
+        ],
+        { session },
+      );
+
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_DOCUMENT_MANUAL_SECURITY_OVERRIDE_GRANTED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'PARTNER',
+            entityId: partnerObjectId.toString(),
+            label: `KYC Document: ${freshDoc.documentType}`,
+          },
+          reason,
+          changes: [
+            {
+              field: 'manualSecurityReview.status',
+              oldValue: previousReviewStatus,
+              newValue: ManualSecurityReviewStatus.APPROVED,
+            },
+          ],
+          metadata: {
+            documentType: freshDoc.documentType,
+            originalFilename: freshDoc.originalFilename,
+            staffEmail: staffUser.email,
+            ipAddress: auditMetadata?.ipAddress,
+            userAgent: auditMetadata?.userAgent,
+            correlationId: auditMetadata?.correlationId,
+          },
+          source: {
+            collection: 'partner_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
+        { session },
+      );
+
+      finalDocDto = {
+        id: freshDoc._id.toString(),
+        documentType: freshDoc.documentType,
+        originalFilename: freshDoc.originalFilename,
+        mimeType: freshDoc.mimeType,
+        fileSizeBytes: freshDoc.fileSizeBytes,
+        sha256Hash: freshDoc.sha256Hash,
+        uploadedAt: new Date(freshDoc.uploadedAt).toISOString(),
+        uploadedBy: freshDoc.uploadedBy ? freshDoc.uploadedBy.toString() : '',
+        status: freshDoc.status,
+        rejectionReason: freshDoc.rejectionReason ?? null,
+        reviewedAt: freshDoc.reviewedAt ? new Date(freshDoc.reviewedAt).toISOString() : null,
+        reviewedBy: freshDoc.reviewedBy ? freshDoc.reviewedBy.toString() : null,
+        expiresAt: freshDoc.expiresAt ? new Date(freshDoc.expiresAt).toISOString() : null,
+        scanStatus: freshDoc.scanStatus,
+        scanGeneration: freshDoc.scanGeneration ?? 1,
+        scannedAt: freshDoc.scannedAt ? new Date(freshDoc.scannedAt).toISOString() : null,
+        scanDetails: freshDoc.scanDetails as IPartnerDocumentDto['scanDetails'],
+        manualSecurityReview: {
+          status: ManualSecurityReviewStatus.APPROVED,
+          reviewedBy: staffObjectId.toString(),
+          reviewedAt: now.toISOString(),
+          reason,
+        },
+        notes: freshDoc.notes ?? null,
+        isDeleted: false,
+        deletedAt: null,
+        deletedBy: null,
+      };
+    });
 
     return {
-      document: updatedDocDto,
+      document: finalDocDto,
     };
   }
 
@@ -1322,94 +1583,179 @@ export class AdminPartnerService {
     const now = new Date();
     const rejectionReason = targetStatus === 'REJECTED' ? input.rejectionReason?.trim() : null;
 
-    const updateResult = await PartnerModel.updateOne(
-      {
-        _id: partnerObjectId,
-        'documents._id': docObjectId,
-        'documents.isDeleted': { $ne: true },
-      },
-      {
-        $set: {
-          'documents.$.status': targetStatus,
-          'documents.$.rejectionReason': rejectionReason,
-          'documents.$.reviewedBy': staffObjectId,
-          'documents.$.reviewedAt': now,
-        },
-      },
-    );
+    let finalDocDto!: IPartnerDocumentDto;
 
-    if (updateResult.modifiedCount === 0) {
-      throw new AdminPartnerError(
-        'Document review status could not be updated due to a concurrent conflict',
-        'CONCURRENT_MODIFICATION',
-        409,
+    await withTransaction(async (session) => {
+      const freshPartner = await PartnerModel.findById(partnerObjectId).session(session);
+      if (!freshPartner) {
+        throw new AdminPartnerError('Partner not found', 'PARTNER_NOT_FOUND', 404);
+      }
+
+      const freshDoc = (freshPartner.documents ?? []).find(
+        (d) => d._id.toString() === docObjectId.toString(),
       );
-    }
+      if (!freshDoc || freshDoc.isDeleted) {
+        throw new AdminPartnerError('Document not found', 'DOCUMENT_NOT_FOUND', 404);
+      }
 
-    await PartnerAuditLogModel.create({
-      partnerId: partner._id,
-      staffUserId: staffObjectId,
-      action: 'PARTNER_DOCUMENT_STATUS_CHANGED',
-      previousState: {
-        documentId: doc._id.toString(),
-        documentType: doc.documentType,
-        status: doc.status,
-        rejectionReason: doc.rejectionReason ?? null,
-      },
-      newState: {
-        documentId: doc._id.toString(),
-        documentType: doc.documentType,
-        status: targetStatus,
-        rejectionReason,
-        reviewedBy: staffObjectId.toString(),
+      if (freshDoc.status === targetStatus) {
+        throw new AdminPartnerError(
+          `Document is already ${targetStatus.toLowerCase()}`,
+          'INVALID_DOCUMENT_STATUS_TRANSITION',
+          400,
+        );
+      }
+
+      const currentStatus = freshDoc.status;
+
+      const updateResult = await PartnerModel.updateOne(
+        {
+          _id: partnerObjectId,
+          documents: {
+            $elemMatch: {
+              _id: docObjectId,
+              isDeleted: { $ne: true },
+              status: currentStatus,
+            },
+          },
+        },
+        {
+          $set: {
+            'documents.$.status': targetStatus,
+            'documents.$.rejectionReason': rejectionReason,
+            'documents.$.reviewedBy': staffObjectId,
+            'documents.$.reviewedAt': now,
+          },
+        },
+        { session },
+      );
+
+      if (updateResult.modifiedCount === 0) {
+        throw new AdminPartnerError(
+          'Document review status could not be updated due to a concurrent conflict or status change',
+          'CONCURRENT_MODIFICATION',
+          409,
+        );
+      }
+
+      const [legacyAudit] = await PartnerAuditLogModel.create(
+        [
+          {
+            partnerId: partner._id,
+            staffUserId: staffObjectId,
+            action: 'PARTNER_DOCUMENT_STATUS_CHANGED',
+            previousState: {
+              documentId: freshDoc._id.toString(),
+              documentType: freshDoc.documentType,
+              status: currentStatus,
+              rejectionReason: freshDoc.rejectionReason ?? null,
+            },
+            newState: {
+              documentId: freshDoc._id.toString(),
+              documentType: freshDoc.documentType,
+              status: targetStatus,
+              rejectionReason,
+              reviewedBy: staffObjectId.toString(),
+              reviewedAt: now.toISOString(),
+            },
+            reason:
+              targetStatus === 'REJECTED'
+                ? `Document rejected: ${rejectionReason}`
+                : `Document approved and marked as VERIFIED`,
+            metadata: {
+              staffEmail: staffUser.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+          },
+        ],
+        { session },
+      );
+
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_DOCUMENT_STATUS_CHANGED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'PARTNER',
+            entityId: partnerObjectId.toString(),
+            label: `KYC Document: ${freshDoc.documentType}`,
+          },
+          reason:
+            targetStatus === 'REJECTED'
+              ? `Document rejected: ${rejectionReason}`
+              : `Document approved and marked as VERIFIED`,
+          changes: [
+            {
+              field: 'status',
+              oldValue: currentStatus,
+              newValue: targetStatus,
+            },
+          ],
+          metadata: {
+            documentType: freshDoc.documentType,
+            originalFilename: freshDoc.originalFilename,
+            staffEmail: staffUser.email,
+            ipAddress: auditMetadata?.ipAddress,
+            userAgent: auditMetadata?.userAgent,
+            correlationId: auditMetadata?.correlationId,
+          },
+          source: {
+            collection: 'partner_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
+        { session },
+      );
+
+      finalDocDto = {
+        id: freshDoc._id.toString(),
+        documentType: freshDoc.documentType,
+        originalFilename: freshDoc.originalFilename,
+        mimeType: freshDoc.mimeType,
+        fileSizeBytes: freshDoc.fileSizeBytes,
+        sha256Hash: freshDoc.sha256Hash,
+        uploadedAt: new Date(freshDoc.uploadedAt).toISOString(),
+        uploadedBy: freshDoc.uploadedBy ? freshDoc.uploadedBy.toString() : '',
+        status: targetStatus as any,
+        rejectionReason: rejectionReason ?? null,
         reviewedAt: now.toISOString(),
-      },
-      reason:
-        targetStatus === 'REJECTED'
-          ? `Document rejected: ${rejectionReason}`
-          : `Document approved and marked as VERIFIED`,
-      metadata: {
-        staffEmail: staffUser.email,
-        ipAddress: auditMetadata?.ipAddress,
-        userAgent: auditMetadata?.userAgent,
-        correlationId: auditMetadata?.correlationId,
-      },
+        reviewedBy: staffObjectId.toString(),
+        expiresAt: freshDoc.expiresAt ? new Date(freshDoc.expiresAt).toISOString() : null,
+        scanStatus: freshDoc.scanStatus,
+        scanGeneration: freshDoc.scanGeneration ?? 1,
+        scannedAt: freshDoc.scannedAt ? new Date(freshDoc.scannedAt).toISOString() : null,
+        scanDetails: freshDoc.scanDetails as IPartnerDocumentDto['scanDetails'],
+        manualSecurityReview: {
+          status: freshDoc.manualSecurityReview?.status ?? ManualSecurityReviewStatus.NOT_REVIEWED,
+          reviewedBy: freshDoc.manualSecurityReview?.reviewedBy?.toString(),
+          reviewedAt: freshDoc.manualSecurityReview?.reviewedAt
+            ? new Date(freshDoc.manualSecurityReview.reviewedAt).toISOString()
+            : undefined,
+          reason: freshDoc.manualSecurityReview?.reason,
+        },
+        notes: freshDoc.notes ?? null,
+        isDeleted: false,
+        deletedAt: null,
+        deletedBy: null,
+      };
     });
 
-    const updatedDocDto: IPartnerDocumentDto = {
-      id: doc._id.toString(),
-      documentType: doc.documentType,
-      originalFilename: doc.originalFilename,
-      mimeType: doc.mimeType,
-      fileSizeBytes: doc.fileSizeBytes,
-      sha256Hash: doc.sha256Hash,
-      uploadedAt: new Date(doc.uploadedAt).toISOString(),
-      uploadedBy: doc.uploadedBy ? doc.uploadedBy.toString() : '',
-      status: targetStatus as any,
-      rejectionReason: rejectionReason ?? null,
-      reviewedAt: now.toISOString(),
-      reviewedBy: staffObjectId.toString(),
-      expiresAt: doc.expiresAt ? new Date(doc.expiresAt).toISOString() : null,
-      scanStatus: doc.scanStatus,
-      scanGeneration: doc.scanGeneration ?? 1,
-      scannedAt: doc.scannedAt ? new Date(doc.scannedAt).toISOString() : null,
-      scanDetails: doc.scanDetails as IPartnerDocumentDto['scanDetails'],
-      manualSecurityReview: {
-        status: doc.manualSecurityReview?.status ?? ManualSecurityReviewStatus.NOT_REVIEWED,
-        reviewedBy: doc.manualSecurityReview?.reviewedBy?.toString(),
-        reviewedAt: doc.manualSecurityReview?.reviewedAt
-          ? new Date(doc.manualSecurityReview.reviewedAt).toISOString()
-          : undefined,
-        reason: doc.manualSecurityReview?.reason,
-      },
-      notes: doc.notes ?? null,
-      isDeleted: false,
-      deletedAt: null,
-      deletedBy: null,
-    };
-
     return {
-      document: updatedDocDto,
+      document: finalDocDto,
     };
   }
 
@@ -1535,7 +1881,7 @@ export class AdminPartnerService {
       }
 
       // Record PARTNER_REACTIVATED audit log
-      await PartnerAuditLogModel.create(
+      const [legacyAudit] = await PartnerAuditLogModel.create(
         [
           {
             partnerId: partnerObjectId,
@@ -1555,9 +1901,51 @@ export class AdminPartnerService {
         { session },
       );
 
+      if (!legacyAudit) {
+        throw new AdminPartnerError(
+          'Failed to record legacy partner audit log',
+          'LEGACY_AUDIT_CREATION_FAILED',
+          500,
+        );
+      }
+
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_REACTIVATED',
+          actor: {
+            id: staffUser.id,
+            type: 'STAFF',
+            email: staffUser.email,
+          },
+          target: {
+            entityType: 'PARTNER',
+            entityId: partnerObjectId.toString(),
+          },
+          reason,
+          changes: [
+            {
+              field: 'status',
+              oldValue: currentStatus,
+              newValue: 'ACTIVE',
+            },
+          ],
+          metadata: {
+            staffEmail: staffUser.email,
+            ipAddress: auditMetadata?.ipAddress,
+            userAgent: auditMetadata?.userAgent,
+            correlationId: auditMetadata?.correlationId,
+          },
+          source: {
+            collection: 'partner_audit_logs',
+            id: legacyAudit._id.toString(),
+          },
+        },
+        { session },
+      );
+
       // If supervisory waiver granted, record separate PARTNER_REACTIVATION_WAIVER_GRANTED audit log
       if (isSupervisoryWaiver && input.waiver) {
-        await PartnerAuditLogModel.create(
+        const [waiverAudit] = await PartnerAuditLogModel.create(
           [
             {
               partnerId: partnerObjectId,
@@ -1574,6 +1962,48 @@ export class AdminPartnerService {
               },
             },
           ],
+          { session },
+        );
+
+        if (!waiverAudit) {
+          throw new AdminPartnerError(
+            'Failed to record legacy waiver audit log',
+            'LEGACY_AUDIT_CREATION_FAILED',
+            500,
+          );
+        }
+
+        await AuditLogService.recordEvent(
+          {
+            action: 'PARTNER_REACTIVATION_WAIVER_GRANTED',
+            actor: {
+              id: staffUser.id,
+              type: 'STAFF',
+              email: staffUser.email,
+            },
+            target: {
+              entityType: 'PARTNER',
+              entityId: partnerObjectId.toString(),
+            },
+            reason: input.waiver.reason.trim(),
+            changes: [
+              {
+                field: 'waiverGranted',
+                oldValue: false,
+                newValue: true,
+              },
+            ],
+            metadata: {
+              staffEmail: staffUser.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+            source: {
+              collection: 'partner_audit_logs',
+              id: waiverAudit._id.toString(),
+            },
+          },
           { session },
         );
       }

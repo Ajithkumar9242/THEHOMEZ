@@ -15,6 +15,8 @@ import {
 import { ServiceAreaModel } from '../src/models/service-area.model.js';
 import { ProductPricingModel } from '../src/models/product-pricing.model.js';
 import { PriceHistoryModel } from '../src/models/price-history.model.js';
+import { AuditLogModel } from '../src/models/audit-log.model.js';
+import { AuditLogService } from '../src/services/audit/audit-log.service.js';
 import { UserModel } from '../src/models/user.model.js';
 import { CategoryModel } from '../src/models/category.model.js';
 import { RbacService } from '../src/services/rbac/rbac.service.js';
@@ -451,6 +453,19 @@ describe('Milestone 4 Step 5: Substep 5.4 — PricingService Transactional Domai
       expect(h.newTiers).toHaveLength(2);
       expect(h.changeReason).toBe('Initial catalogue global price setup');
       expect(h.changedBy.toString()).toBe(adminUserId.toString());
+
+      // Verify canonical audit record in MongoDB (dual-write AUD-4B Slice 1)
+      const canonicalCreated = await AuditLogModel.findOne({
+        'source.collection': 'price_history',
+        'source.id': h._id.toString(),
+      });
+      expect(canonicalCreated).toBeDefined();
+      expect(canonicalCreated?.action).toBe('PRICING_CREATED');
+      expect(canonicalCreated?.target.entityType).toBe('PRICING');
+      expect(canonicalCreated?.target.entityId).toBe(result.id);
+      expect(canonicalCreated?.actor.id).toBe(adminUserId.toString());
+      expect(canonicalCreated?.actor.type).toBe('STAFF');
+      expect(canonicalCreated?.reason).toBe('Initial catalogue global price setup');
     });
 
     it('updates standalone global pricing atomically and increments version lock with PriceHistory (action: UPDATED)', async () => {
@@ -486,6 +501,19 @@ describe('Milestone 4 Step 5: Substep 5.4 — PricingService Transactional Domai
       expect(latestHistory.previousB2bPricePaise).toBe(35000);
       expect(latestHistory.newB2bPricePaise).toBe(36000);
       expect(latestHistory.changeReason).toBe('Quarterly price revision due to inflation');
+
+      // Verify canonical audit record in MongoDB (dual-write AUD-2 pilot writer 0)
+      const canonicalUpdated = await AuditLogModel.findOne({
+        'source.collection': 'price_history',
+        'source.id': latestHistory._id.toString(),
+      });
+      expect(canonicalUpdated).toBeDefined();
+      expect(canonicalUpdated?.action).toBe('PRICING_UPDATED');
+      expect(canonicalUpdated?.target.entityType).toBe('PRICING');
+      expect(canonicalUpdated?.target.entityId).toBe(updated.id);
+      expect(canonicalUpdated?.actor.id).toBe(adminUserId.toString());
+      expect(canonicalUpdated?.actor.type).toBe('STAFF');
+      expect(canonicalUpdated?.reason).toBe('Quarterly price revision due to inflation');
     });
 
     it('creates standalone regional pricing override (STANDALONE_REGIONAL) atomically', async () => {
@@ -589,6 +617,60 @@ describe('Milestone 4 Step 5: Substep 5.4 — PricingService Transactional Domai
       expect(history).toBeDefined();
       expect(history?.action).toBe('CREATED');
       expect(history?.newB2cPricePaise).toBe(65000);
+
+      // Verify canonical audit record in MongoDB (dual-write AUD-4B Slice 1)
+      const canonicalVariantCreated = await AuditLogModel.findOne({
+        'source.collection': 'price_history',
+        'source.id': history!._id.toString(),
+      });
+      expect(canonicalVariantCreated).toBeDefined();
+      expect(canonicalVariantCreated?.action).toBe('PRICING_CREATED');
+      expect(canonicalVariantCreated?.target.entityType).toBe('PRICING');
+      expect(canonicalVariantCreated?.target.entityId).toBe(result.id);
+      expect(canonicalVariantCreated?.actor.id).toBe(adminUserId.toString());
+      expect(canonicalVariantCreated?.actor.type).toBe('STAFF');
+      expect(canonicalVariantCreated?.reason).toBe('Initial setup for 12mm rebar variant');
+    });
+
+    it('updates variant global pricing atomically with PriceHistory and canonical audit log (action: PRICING_UPDATED)', async () => {
+      const updatedVariant = await pricingService.setVariantPricing(
+        multiVariantParent._id.toString(),
+        childVariant1._id.toString(),
+        {
+          b2cPricePaise: 66000,
+          b2cMrpPaise: 71000,
+          b2bPricePaise: 62000,
+          changeReason: 'Updated variant 1 global price revision',
+        },
+        adminUserId.toString(),
+      );
+
+      expect(updatedVariant.b2cPricePaise).toBe(66000);
+      expect(updatedVariant.version).toBe(2);
+
+      const historyDocs = await PriceHistoryModel.find({
+        productId: multiVariantParent._id,
+        variantId: childVariant1._id,
+        serviceAreaId: null,
+      }).sort({ createdAt: -1 });
+
+      expect(historyDocs.length).toBeGreaterThanOrEqual(2);
+      const latestHistory = historyDocs[0]!;
+      expect(latestHistory.action).toBe('UPDATED');
+      expect(latestHistory.newB2cPricePaise).toBe(66000);
+
+      // Verify canonical audit record in MongoDB (dual-write AUD-4B Slice 1)
+      const canonicalVariantUpdated = await AuditLogModel.findOne({
+        'source.collection': 'price_history',
+        'source.id': latestHistory._id.toString(),
+      });
+      expect(canonicalVariantUpdated).toBeDefined();
+      expect(canonicalVariantUpdated?.action).toBe('PRICING_UPDATED');
+      expect(canonicalVariantUpdated?.target.entityType).toBe('PRICING');
+      expect(canonicalVariantUpdated?.target.entityId).toBe(updatedVariant.id);
+      expect(canonicalVariantUpdated?.actor.id).toBe(adminUserId.toString());
+      expect(canonicalVariantUpdated?.actor.type).toBe('STAFF');
+      expect(canonicalVariantUpdated?.reason).toBe('Updated variant 1 global price revision');
     });
 
     it('creates variant regional pricing override (VARIANT_REGIONAL)', async () => {
@@ -809,6 +891,60 @@ describe('Milestone 4 Step 5: Substep 5.4 — PricingService Transactional Domai
       vi.restoreAllMocks();
       void originalCreate;
     });
+
+    it('rolls back price mutation and price history completely if canonical AuditLogService.recordEvent fails inside transaction', async () => {
+      // Mock AuditLogService.recordEvent to simulate failure during canonical audit persistence
+      const recordEventSpy = vi.spyOn(AuditLogService, 'recordEvent').mockRejectedValueOnce(
+        new Error('SIMULATED_CANONICAL_AUDIT_FAILURE'),
+      );
+
+      const beforeDoc = await ProductPricingModel.findOne({
+        productId: standaloneProduct._id,
+        variantId: null,
+        serviceAreaId: null,
+      });
+      expect(beforeDoc).toBeDefined();
+      const beforeVersion = beforeDoc!.version;
+      const beforePrice = beforeDoc!.b2cPricePaise;
+
+      const historyCountBefore = await PriceHistoryModel.countDocuments({
+        productId: standaloneProduct._id,
+        variantId: null,
+        serviceAreaId: null,
+      });
+
+      // Attempt to update standalone global price
+      await expect(
+        pricingService.setStandalonePricing(
+          standaloneProduct._id.toString(),
+          {
+            b2cPricePaise: 88888, // Should NOT be committed
+            changeReason: 'Canonical failure rollback test',
+          },
+          adminUserId.toString(),
+        ),
+      ).rejects.toThrow('SIMULATED_CANONICAL_AUDIT_FAILURE');
+
+      // Verify that the pricing document in MongoDB still has its previous price, NOT 88888
+      const priceDoc = await ProductPricingModel.findOne({
+        productId: standaloneProduct._id,
+        variantId: null,
+        serviceAreaId: null,
+      });
+      expect(priceDoc).toBeDefined();
+      expect(priceDoc?.b2cPricePaise).toBe(beforePrice);
+      expect(priceDoc?.version).toBe(beforeVersion);
+
+      // Verify no price history document was committed
+      const historyCountAfter = await PriceHistoryModel.countDocuments({
+        productId: standaloneProduct._id,
+        variantId: null,
+        serviceAreaId: null,
+      });
+      expect(historyCountAfter).toBe(historyCountBefore);
+
+      recordEventSpy.mockRestore();
+    });
   });
 
   // =========================================================================
@@ -900,6 +1036,26 @@ describe('Milestone 4 Step 5: Substep 5.4 — PricingService Transactional Domai
       });
       expect(deactHistory).toHaveLength(1);
       expect(deactHistory[0]!.changeReason).toBe('Decommissioning Chennai regional override');
+
+      // Verify canonical audit record in MongoDB (dual-write AUD-4B Slice 1)
+      const canonicalDeactivated = await AuditLogModel.findOne({
+        'source.collection': 'price_history',
+        'source.id': deactHistory[0]!._id.toString(),
+      });
+      expect(canonicalDeactivated).toBeDefined();
+      expect(canonicalDeactivated?.action).toBe('PRICING_DEACTIVATED');
+      expect(canonicalDeactivated?.target.entityType).toBe('PRICING');
+      expect(canonicalDeactivated?.target.entityId).toBe(priceDoc!._id.toString());
+      expect(canonicalDeactivated?.actor.id).toBe(adminUserId.toString());
+      expect(canonicalDeactivated?.actor.type).toBe('STAFF');
+      expect(canonicalDeactivated?.reason).toBe('Decommissioning Chennai regional override');
+      expect(canonicalDeactivated?.changes).toEqual([
+        expect.objectContaining({
+          field: 'isActive',
+          oldValue: true,
+          newValue: false,
+        }),
+      ]);
     });
 
     it('second deactivation returns successfully without changing version, timestamps, or creating extra history (idempotent)', async () => {

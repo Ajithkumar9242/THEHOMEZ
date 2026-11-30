@@ -112,7 +112,9 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         (location.pathname === '/partner-applications' ||
           location.pathname.startsWith('/partner-applications/'))) ||
       (item.key === '/partners' &&
-        (location.pathname === '/partners' || location.pathname.startsWith('/partners/'))),
+        (location.pathname === '/partners' || location.pathname.startsWith('/partners/'))) ||
+      (item.key === '/orders' &&
+        (location.pathname === '/orders' || location.pathname.startsWith('/orders/'))),
   );
 
   const breadcrumbItems = useMemo(
@@ -185,7 +187,8 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       key === '/service-areas' ||
       key === '/customers' ||
       key === '/partners' ||
-      key === '/partner-applications',
+      key === '/partner-applications' ||
+      key === '/orders',
     );
 
   const handleNavClick = (key: string) => {

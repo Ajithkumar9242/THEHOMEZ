@@ -19,3 +19,5 @@ export * from './partner-availability/index.js';
 export * from './customer-address/index.js';
 export * from './cart/index.js';
 export * from './checkout-preparation.service.js';
+export * from './admin-order/index.js';
+export * from './audit/index.js';

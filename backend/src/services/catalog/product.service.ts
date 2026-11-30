@@ -21,6 +21,7 @@ import { skuGeneratorService } from './sku-generator.service.js';
 import { UnitValidator, UnitValidationError } from './unit-validator.js';
 import { ProductVariantService } from './product-variant.service.js';
 import { PartnerAvailabilityService } from '../partner-availability/index.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
 
@@ -1151,7 +1152,7 @@ export class ProductService {
           { session },
         );
 
-        await PriceHistoryModel.create(
+        const [legacyHistory] = await PriceHistoryModel.create(
           [
             {
               pricingId: pr._id,
@@ -1178,6 +1179,43 @@ export class ProductService {
               changedBy: new Types.ObjectId(userId),
             },
           ],
+          { session },
+        );
+
+        if (!legacyHistory) {
+          throw new ProductError(
+            'Failed to record price history during cascade pricing deactivation',
+            'PRICE_HISTORY_CREATION_FAILED',
+            500,
+          );
+        }
+
+        // Record canonical audit event in audit_logs
+        await AuditLogService.recordEvent(
+          {
+            action: 'PRICING_DEACTIVATED',
+            actor: {
+              id: userId,
+              type: 'STAFF',
+            },
+            target: {
+              entityType: 'PRICING',
+              entityId: pr._id.toString(),
+              label: `Pricing cascade deactivation for product ${parent._id.toString()}${pr.variantId ? ` (variant ${pr.variantId.toString()})` : ''}`,
+            },
+            reason: 'Product archived: cascade pricing deactivation',
+            changes: [
+              {
+                field: 'isActive',
+                oldValue: true,
+                newValue: false,
+              },
+            ],
+            source: {
+              collection: 'price_history',
+              id: legacyHistory._id.toString(),
+            },
+          },
           { session },
         );
       }

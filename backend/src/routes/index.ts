@@ -51,4 +51,6 @@ export * from './admin-partner-application.routes.js';
 export * from './admin-partner-application.schemas.js';
 export * from './admin-storage.routes.js';
 export * from './admin-storage.schemas.js';
+export * from './admin-order.routes.js';
+export * from './admin-order.schemas.js';
 

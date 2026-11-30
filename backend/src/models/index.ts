@@ -22,3 +22,7 @@ export * from './checkout-session.model.js';
 export * from './customer-audit-log.model.js';
 export * from './admin-session.model.js';
 export * from './storage-cleanup-job.model.js';
+export * from './order.model.js';
+export * from './fulfilment-unit.model.js';
+export * from './order-audit-log.model.js';
+export * from './audit-log.model.js';

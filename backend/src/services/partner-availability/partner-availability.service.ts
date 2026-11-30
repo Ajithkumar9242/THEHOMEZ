@@ -28,6 +28,7 @@ import {
   PartnerAvailabilityHistoryModel,
   type IPartnerAvailabilityHistoryDocument,
 } from '../../models/partner-availability-history.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { PartnerModel } from '../../models/partner.model.js';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../../models/service-area.model.js';
 import { ProductModel, type IProductDocument } from '../../models/product.model.js';
@@ -52,6 +53,45 @@ export class PartnerAvailabilityService {
         403,
       );
     }
+  }
+
+  /**
+   * Resolves canonical audit actor context from authenticated user principal.
+   * Strictly distinguishes PARTNER vs STAFF and rejects unsupported principals.
+   */
+  private resolveAuditActor(principal: IUserPrincipal): {
+    id: string;
+    type: 'STAFF' | 'PARTNER';
+    role?: string;
+    email?: string;
+  } {
+    if (!principal || !principal.id || !Types.ObjectId.isValid(principal.id)) {
+      throw new PartnerAvailabilityError(
+        'Invalid or missing authenticated actor identity',
+        'INVALID_ACTOR_IDENTITY',
+        400,
+      );
+    }
+
+    let actorType: 'STAFF' | 'PARTNER';
+    if (principal.userType === UserType.PARTNER) {
+      actorType = 'PARTNER';
+    } else if (principal.userType === UserType.STAFF) {
+      actorType = 'STAFF';
+    } else {
+      throw new PartnerAvailabilityError(
+        `Unsupported principal userType for availability audit: "${principal.userType}"`,
+        'UNSUPPORTED_ACTOR_TYPE',
+        403,
+      );
+    }
+
+    return {
+      id: principal.id,
+      type: actorType,
+      role: principal.roles?.[0],
+      email: principal.email,
+    };
   }
 
   /**
@@ -388,7 +428,7 @@ export class PartnerAvailabilityService {
           await existing.save({ session });
 
           if (stateChanged) {
-            await PartnerAvailabilityHistoryModel.create(
+            const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
               [
                 {
                   partnerProductId: existing._id,
@@ -402,6 +442,42 @@ export class PartnerAvailabilityService {
                   changedBy: actingUserId,
                 },
               ],
+              { session },
+            );
+
+            if (!legacyHistory) {
+              throw new PartnerAvailabilityError(
+                'Failed to record legacy availability history',
+                'HISTORY_RECORD_FAILED',
+                500,
+              );
+            }
+
+            // Record canonical audit event in audit_logs
+            await AuditLogService.recordEvent(
+              {
+                action: 'PARTNER_AVAILABILITY_UPDATED',
+                actor: this.resolveAuditActor(principal),
+                target: {
+                  entityType: 'PARTNER_AVAILABILITY',
+                  entityId: existing._id.toString(),
+                  parentEntityType: 'PARTNER',
+                  parentEntityId: targetPartnerId.toString(),
+                  label: `Availability for product ${targetProductId.toString()}`,
+                },
+                reason: 'Availability state updated via setAvailability',
+                changes: [
+                  {
+                    field: 'isAvailable',
+                    oldValue: previousState,
+                    newValue: targetIsAvailable,
+                  },
+                ],
+                source: {
+                  collection: 'partner_availability_history',
+                  id: legacyHistory._id.toString(),
+                },
+              },
               { session },
             );
           }
@@ -425,7 +501,7 @@ export class PartnerAvailabilityService {
 
         await newRecord.save({ session });
 
-        await PartnerAvailabilityHistoryModel.create(
+        const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
           [
             {
               partnerProductId: newRecord._id,
@@ -439,6 +515,42 @@ export class PartnerAvailabilityService {
               changedBy: actingUserId,
             },
           ],
+          { session },
+        );
+
+        if (!legacyHistory) {
+          throw new PartnerAvailabilityError(
+            'Failed to record legacy availability history',
+            'HISTORY_RECORD_FAILED',
+            500,
+          );
+        }
+
+        // Record canonical audit event in audit_logs
+        await AuditLogService.recordEvent(
+          {
+            action: 'PARTNER_AVAILABILITY_UPDATED',
+            actor: this.resolveAuditActor(principal),
+            target: {
+              entityType: 'PARTNER_AVAILABILITY',
+              entityId: newRecord._id.toString(),
+              parentEntityType: 'PARTNER',
+              parentEntityId: targetPartnerId.toString(),
+              label: `Availability for product ${targetProductId.toString()}`,
+            },
+            reason: 'Initial availability linking',
+            changes: [
+              {
+                field: 'isAvailable',
+                oldValue: null,
+                newValue: targetIsAvailable,
+              },
+            ],
+            source: {
+              collection: 'partner_availability_history',
+              id: legacyHistory._id.toString(),
+            },
+          },
           { session },
         );
 
@@ -542,7 +654,7 @@ export class PartnerAvailabilityService {
       existing.version = existing.version + 1;
       await existing.save({ session });
 
-      await PartnerAvailabilityHistoryModel.create(
+      const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
         [
           {
             partnerProductId: existing._id,
@@ -556,6 +668,42 @@ export class PartnerAvailabilityService {
             changedBy: new Types.ObjectId(principal.id),
           },
         ],
+        { session },
+      );
+
+      if (!legacyHistory) {
+        throw new PartnerAvailabilityError(
+          'Failed to record legacy availability history',
+          'HISTORY_RECORD_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_AVAILABILITY_UPDATED',
+          actor: this.resolveAuditActor(principal),
+          target: {
+            entityType: 'PARTNER_AVAILABILITY',
+            entityId: existing._id.toString(),
+            parentEntityType: 'PARTNER',
+            parentEntityId: existing.partnerId.toString(),
+            label: `Availability for product ${existing.productId.toString()}`,
+          },
+          reason: dto.reason ? dto.reason.trim() : undefined,
+          changes: [
+            {
+              field: 'isAvailable',
+              oldValue: previousState,
+              newValue: dto.isAvailable,
+            },
+          ],
+          source: {
+            collection: 'partner_availability_history',
+            id: legacyHistory._id.toString(),
+          },
+        },
         { session },
       );
 
@@ -676,7 +824,7 @@ export class PartnerAvailabilityService {
           record.version = record.version + 1;
           await record.save({ session });
 
-          await PartnerAvailabilityHistoryModel.create(
+          const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
             [
               {
                 partnerProductId: record._id,
@@ -690,6 +838,42 @@ export class PartnerAvailabilityService {
                 changedBy: new Types.ObjectId(principal.id),
               },
             ],
+            { session },
+          );
+
+          if (!legacyHistory) {
+            throw new PartnerAvailabilityError(
+              'Failed to record legacy availability history',
+              'HISTORY_RECORD_FAILED',
+              500,
+            );
+          }
+
+          // Record canonical audit event in audit_logs
+          await AuditLogService.recordEvent(
+            {
+              action: 'PARTNER_AVAILABILITY_UPDATED',
+              actor: this.resolveAuditActor(principal),
+              target: {
+                entityType: 'PARTNER_AVAILABILITY',
+                entityId: record._id.toString(),
+                parentEntityType: 'PARTNER',
+                parentEntityId: record.partnerId.toString(),
+                label: `Availability for product ${record.productId.toString()}`,
+              },
+              reason: item.reason ? item.reason.trim() : undefined,
+              changes: [
+                {
+                  field: 'isAvailable',
+                  oldValue: previousState,
+                  newValue: item.isAvailable,
+                },
+              ],
+              source: {
+                collection: 'partner_availability_history',
+                id: legacyHistory._id.toString(),
+              },
+            },
             { session },
           );
         }
@@ -1088,7 +1272,7 @@ export class PartnerAvailabilityService {
       record.version = record.version + 1;
       await record.save({ session });
 
-      await PartnerAvailabilityHistoryModel.create(
+      const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
         [
           {
             partnerProductId: record._id,
@@ -1102,6 +1286,45 @@ export class PartnerAvailabilityService {
             changedBy: new Types.ObjectId(userId),
           },
         ],
+        { session },
+      );
+
+      if (!legacyHistory) {
+        throw new PartnerAvailabilityError(
+          'Failed to record legacy availability history',
+          'HISTORY_RECORD_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_AVAILABILITY_UPDATED',
+          actor: {
+            id: userId,
+            type: 'STAFF',
+          },
+          target: {
+            entityType: 'PARTNER_AVAILABILITY',
+            entityId: record._id.toString(),
+            parentEntityType: 'PARTNER',
+            parentEntityId: record.partnerId.toString(),
+            label: `Availability cascade deactivation for product ${record.productId.toString()}`,
+          },
+          reason: 'Product archived: cascade availability deactivation',
+          changes: [
+            {
+              field: 'isAvailable',
+              oldValue: true,
+              newValue: false,
+            },
+          ],
+          source: {
+            collection: 'partner_availability_history',
+            id: legacyHistory._id.toString(),
+          },
+        },
         { session },
       );
     }
@@ -1143,7 +1366,7 @@ export class PartnerAvailabilityService {
       record.version = record.version + 1;
       await record.save({ session });
 
-      await PartnerAvailabilityHistoryModel.create(
+      const [legacyHistory] = await PartnerAvailabilityHistoryModel.create(
         [
           {
             partnerProductId: record._id,
@@ -1157,6 +1380,45 @@ export class PartnerAvailabilityService {
             changedBy: new Types.ObjectId(userId),
           },
         ],
+        { session },
+      );
+
+      if (!legacyHistory) {
+        throw new PartnerAvailabilityError(
+          'Failed to record legacy availability history',
+          'HISTORY_RECORD_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'PARTNER_AVAILABILITY_UPDATED',
+          actor: {
+            id: userId,
+            type: 'STAFF',
+          },
+          target: {
+            entityType: 'PARTNER_AVAILABILITY',
+            entityId: record._id.toString(),
+            parentEntityType: 'PARTNER',
+            parentEntityId: record.partnerId.toString(),
+            label: `Availability cascade deactivation for variant ${record.variantId?.toString() ?? ''}`,
+          },
+          reason: 'Variant archived: cascade availability deactivation',
+          changes: [
+            {
+              field: 'isAvailable',
+              oldValue: true,
+              newValue: false,
+            },
+          ],
+          source: {
+            collection: 'partner_availability_history',
+            id: legacyHistory._id.toString(),
+          },
+        },
         { session },
       );
     }

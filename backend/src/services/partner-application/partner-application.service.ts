@@ -16,6 +16,7 @@ import { PartnerModel, type IPartnerDocument } from '../../models/partner.model.
 import { UserModel } from '../../models/user.model.js';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../../models/service-area.model.js';
 import { PartnerAuditLogModel } from '../../models/partner-audit-log.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
 import { PartnerApplicationError } from './partner-application.errors.js';
@@ -857,8 +858,8 @@ export class PartnerApplicationService {
           throw userErr;
         }
 
-        // 9. Append initial immutable operational PartnerAuditLogModel record
-        await PartnerAuditLogModel.create(
+        // 9. Append initial immutable operational legacy PartnerAuditLogModel record
+        const [legacyAudit] = await PartnerAuditLogModel.create(
           [
             {
               partnerId: partner._id,
@@ -876,6 +877,51 @@ export class PartnerApplicationService {
               },
             },
           ],
+          { session },
+        );
+
+        if (!legacyAudit) {
+          throw new PartnerApplicationError(
+            'Failed to record legacy partner audit log',
+            'TRANSACTION_ABORTED',
+            500,
+          );
+        }
+
+        // Record canonical audit event in audit_logs
+        await AuditLogService.recordEvent(
+          {
+            action: 'PARTNER_STATUS_CHANGED',
+            actor: {
+              id: staffObjectId.toString(),
+              type: 'STAFF',
+              email: staffContext.email,
+            },
+            target: {
+              entityType: 'PARTNER',
+              entityId: partner._id.toString(),
+              label: partner.businessName,
+            },
+            reason: `Application approved and operational partner created: ${input.reason}`,
+            changes: [
+              {
+                field: 'status',
+                oldValue: null,
+                newValue: 'ACTIVE',
+              },
+            ],
+            metadata: {
+              staffEmail: staffContext.email,
+              staffPhone: staffContext.phone, // PII redaction pipeline automatically strips staffPhone
+              ipAddress: staffContext.ipAddress,
+              userAgent: staffContext.userAgent,
+              correlationId: staffContext.correlationId,
+            },
+            source: {
+              collection: 'partner_audit_logs',
+              id: legacyAudit._id.toString(),
+            },
+          },
           { session },
         );
 

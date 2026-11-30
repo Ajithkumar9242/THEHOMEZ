@@ -18,6 +18,7 @@ import {
   type IProductPricingDocument,
 } from '../../models/product-pricing.model.js';
 import { PriceHistoryModel, type IPriceHistoryDocument } from '../../models/price-history.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { UserModel, type IUserDocument } from '../../models/user.model.js';
 import { RbacService } from '../rbac/rbac.service.js';
 import { withTransaction } from '../../database/transaction.js';
@@ -308,7 +309,7 @@ export class PricingService {
             );
           }
 
-          await PriceHistoryModel.create(
+          const [legacyHistory] = await PriceHistoryModel.create(
             [
               {
                 pricingId: updatedDoc._id,
@@ -332,6 +333,52 @@ export class PricingService {
                 changedBy: actor._id,
               },
             ],
+            { session },
+          );
+
+          if (!legacyHistory) {
+            throw new PricingError(
+              'Failed to record price history',
+              'PRICE_HISTORY_CREATION_FAILED',
+              500,
+            );
+          }
+
+          // Record canonical audit event in audit_logs
+          await AuditLogService.recordEvent(
+            {
+              action: 'PRICING_UPDATED',
+              actor: {
+                id: actor._id.toString(),
+                type: 'STAFF',
+                email: actor.email,
+              },
+              target: {
+                entityType: 'PRICING',
+                entityId: updatedDoc._id.toString(),
+                label: `Standalone Pricing for product ${updatedDoc.productId.toString()}`,
+              },
+              reason: dto.changeReason.trim(),
+              changes: [
+                {
+                  field: 'b2cPricePaise',
+                  oldValue: previousB2cPricePaise,
+                  newValue: updatedDoc.b2cPricePaise,
+                },
+                {
+                  field: 'pricingTiers',
+                  oldValue: previousTiers as any,
+                  newValue: (updatedDoc.b2bTiers || []).map((t) => ({
+                    minQuantity: t.minQuantity,
+                    pricePaise: t.pricePaise,
+                  })) as any,
+                },
+              ],
+              source: {
+                collection: 'price_history',
+                id: legacyHistory._id.toString(),
+              },
+            },
             { session },
           );
 
@@ -370,7 +417,7 @@ export class PricingService {
             throw new PricingError('Failed to create pricing record', 'INTERNAL_ERROR', 500);
           }
 
-          await PriceHistoryModel.create(
+          const [legacyHistory] = await PriceHistoryModel.create(
             [
               {
                 pricingId: newDoc._id,
@@ -394,6 +441,70 @@ export class PricingService {
                 changedBy: actor._id,
               },
             ],
+            { session },
+          );
+
+          if (!legacyHistory) {
+            throw new PricingError(
+              'Failed to record price history',
+              'PRICE_HISTORY_CREATION_FAILED',
+              500,
+            );
+          }
+
+          // Record canonical audit event in audit_logs
+          await AuditLogService.recordEvent(
+            {
+              action: 'PRICING_CREATED',
+              actor: {
+                id: actor._id.toString(),
+                type: 'STAFF',
+                email: actor.email,
+              },
+              target: {
+                entityType: 'PRICING',
+                entityId: newDoc._id.toString(),
+                label: `Standalone Pricing for product ${newDoc.productId.toString()}`,
+              },
+              reason: dto.changeReason.trim(),
+              changes: [
+                {
+                  field: 'b2cPricePaise',
+                  oldValue: null,
+                  newValue: newDoc.b2cPricePaise,
+                },
+                ...(newDoc.b2cMrpPaise !== null && newDoc.b2cMrpPaise !== undefined
+                  ? [
+                      {
+                        field: 'b2cMrpPaise',
+                        oldValue: null,
+                        newValue: newDoc.b2cMrpPaise,
+                      },
+                    ]
+                  : []),
+                ...(newDoc.b2bPricePaise !== null && newDoc.b2bPricePaise !== undefined
+                  ? [
+                      {
+                        field: 'b2bPricePaise',
+                        oldValue: null,
+                        newValue: newDoc.b2bPricePaise,
+                      },
+                    ]
+                  : []),
+                {
+                  field: 'pricingTiers',
+                  oldValue: [] as any,
+                  newValue: (newDoc.b2bTiers || []).map((t) => ({
+                    minQuantity: t.minQuantity,
+                    pricePaise: t.pricePaise,
+                  })) as any,
+                },
+              ],
+              source: {
+                collection: 'price_history',
+                id: legacyHistory._id.toString(),
+              },
+            },
             { session },
           );
 
@@ -588,7 +699,7 @@ export class PricingService {
             );
           }
 
-          await PriceHistoryModel.create(
+          const [legacyHistory] = await PriceHistoryModel.create(
             [
               {
                 pricingId: updatedDoc._id,
@@ -612,6 +723,70 @@ export class PricingService {
                 changedBy: actor._id,
               },
             ],
+            { session },
+          );
+
+          if (!legacyHistory) {
+            throw new PricingError(
+              'Failed to record price history',
+              'PRICE_HISTORY_CREATION_FAILED',
+              500,
+            );
+          }
+
+          // Record canonical audit event in audit_logs
+          await AuditLogService.recordEvent(
+            {
+              action: 'PRICING_UPDATED',
+              actor: {
+                id: actor._id.toString(),
+                type: 'STAFF',
+                email: actor.email,
+              },
+              target: {
+                entityType: 'PRICING',
+                entityId: updatedDoc._id.toString(),
+                label: `Variant Pricing for variant ${variant._id.toString()} (product ${updatedDoc.productId.toString()})`,
+              },
+              reason: dto.changeReason.trim(),
+              changes: [
+                {
+                  field: 'b2cPricePaise',
+                  oldValue: previousB2cPricePaise,
+                  newValue: updatedDoc.b2cPricePaise,
+                },
+                ...(previousB2cMrpPaise !== updatedDoc.b2cMrpPaise
+                  ? [
+                      {
+                        field: 'b2cMrpPaise',
+                        oldValue: previousB2cMrpPaise,
+                        newValue: updatedDoc.b2cMrpPaise,
+                      },
+                    ]
+                  : []),
+                ...(previousB2bPricePaise !== updatedDoc.b2bPricePaise
+                  ? [
+                      {
+                        field: 'b2bPricePaise',
+                        oldValue: previousB2bPricePaise,
+                        newValue: updatedDoc.b2bPricePaise,
+                      },
+                    ]
+                  : []),
+                {
+                  field: 'pricingTiers',
+                  oldValue: previousTiers as any,
+                  newValue: (updatedDoc.b2bTiers || []).map((t) => ({
+                    minQuantity: t.minQuantity,
+                    pricePaise: t.pricePaise,
+                  })) as any,
+                },
+              ],
+              source: {
+                collection: 'price_history',
+                id: legacyHistory._id.toString(),
+              },
+            },
             { session },
           );
 
@@ -650,7 +825,7 @@ export class PricingService {
             throw new PricingError('Failed to create pricing record', 'INTERNAL_ERROR', 500);
           }
 
-          await PriceHistoryModel.create(
+          const [legacyHistory] = await PriceHistoryModel.create(
             [
               {
                 pricingId: newDoc._id,
@@ -674,6 +849,70 @@ export class PricingService {
                 changedBy: actor._id,
               },
             ],
+            { session },
+          );
+
+          if (!legacyHistory) {
+            throw new PricingError(
+              'Failed to record price history',
+              'PRICE_HISTORY_CREATION_FAILED',
+              500,
+            );
+          }
+
+          // Record canonical audit event in audit_logs
+          await AuditLogService.recordEvent(
+            {
+              action: 'PRICING_CREATED',
+              actor: {
+                id: actor._id.toString(),
+                type: 'STAFF',
+                email: actor.email,
+              },
+              target: {
+                entityType: 'PRICING',
+                entityId: newDoc._id.toString(),
+                label: `Variant Pricing for variant ${variant._id.toString()} (product ${newDoc.productId.toString()})`,
+              },
+              reason: dto.changeReason.trim(),
+              changes: [
+                {
+                  field: 'b2cPricePaise',
+                  oldValue: null,
+                  newValue: newDoc.b2cPricePaise,
+                },
+                ...(newDoc.b2cMrpPaise !== null && newDoc.b2cMrpPaise !== undefined
+                  ? [
+                      {
+                        field: 'b2cMrpPaise',
+                        oldValue: null,
+                        newValue: newDoc.b2cMrpPaise,
+                      },
+                    ]
+                  : []),
+                ...(newDoc.b2bPricePaise !== null && newDoc.b2bPricePaise !== undefined
+                  ? [
+                      {
+                        field: 'b2bPricePaise',
+                        oldValue: null,
+                        newValue: newDoc.b2bPricePaise,
+                      },
+                    ]
+                  : []),
+                {
+                  field: 'pricingTiers',
+                  oldValue: [] as any,
+                  newValue: (newDoc.b2bTiers || []).map((t) => ({
+                    minQuantity: t.minQuantity,
+                    pricePaise: t.pricePaise,
+                  })) as any,
+                },
+              ],
+              source: {
+                collection: 'price_history',
+                id: legacyHistory._id.toString(),
+              },
+            },
             { session },
           );
 
@@ -785,7 +1024,7 @@ export class PricingService {
         );
       }
 
-      await PriceHistoryModel.create(
+      const [legacyHistory] = await PriceHistoryModel.create(
         [
           {
             pricingId: updatedDoc._id,
@@ -809,6 +1048,44 @@ export class PricingService {
             changedBy: actor._id,
           },
         ],
+        { session },
+      );
+
+      if (!legacyHistory) {
+        throw new PricingError(
+          'Failed to record price history',
+          'PRICE_HISTORY_CREATION_FAILED',
+          500,
+        );
+      }
+
+      // Record canonical audit event in audit_logs
+      await AuditLogService.recordEvent(
+        {
+          action: 'PRICING_DEACTIVATED',
+          actor: {
+            id: actor._id.toString(),
+            type: 'STAFF',
+            email: actor.email,
+          },
+          target: {
+            entityType: 'PRICING',
+            entityId: updatedDoc._id.toString(),
+            label: `Pricing deactivation for product ${updatedDoc.productId.toString()}${updatedDoc.variantId ? ` (variant ${updatedDoc.variantId.toString()})` : ''}`,
+          },
+          reason: changeReason.trim(),
+          changes: [
+            {
+              field: 'isActive',
+              oldValue: true,
+              newValue: false,
+            },
+          ],
+          source: {
+            collection: 'price_history',
+            id: legacyHistory._id.toString(),
+          },
+        },
         { session },
       );
 
