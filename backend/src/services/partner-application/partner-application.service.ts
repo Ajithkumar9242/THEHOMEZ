@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import {
   UserType,
   UserStatus,
+  type AuditFieldChange,
   type IPartnerApplicationDto,
   type IPartnerApplicationSummaryDto,
   type IPartnerApplicationListResponseDto,
@@ -179,6 +180,66 @@ export class PartnerApplicationService {
     };
   }
 
+  private resolveAuditSubdocumentId(
+    auditHistory: Array<{ _id?: Types.ObjectId }>,
+    expectedId: Types.ObjectId,
+  ): string {
+    const matched =
+      auditHistory.find((entry) => entry._id?.toString() === expectedId.toString()) ??
+      auditHistory[auditHistory.length - 1];
+    return matched?._id?.toString() ?? expectedId.toString();
+  }
+
+  private async emitApplicationAuditEvent(
+    params: {
+      action:
+        | 'APPLICATION_SUBMITTED'
+        | 'APPLICATION_STATUS_CHANGED'
+        | 'APPLICATION_REJECTED'
+        | 'APPLICATION_WITHDRAWN'
+        | 'APPLICATION_APPROVED';
+      staffContext: IStaffActorContext;
+      staffObjectId: Types.ObjectId;
+      applicationId: string;
+      businessName: string;
+      reason?: string;
+      changes: AuditFieldChange[];
+      timestamp: Date;
+      sourceId: string;
+    },
+    session: import('mongoose').ClientSession,
+  ): Promise<void> {
+    await AuditLogService.recordEvent(
+      {
+        action: params.action,
+        actor: {
+          id: params.staffObjectId.toString(),
+          type: 'STAFF',
+          email: params.staffContext.email,
+        },
+        target: {
+          entityType: 'PARTNER_APPLICATION',
+          entityId: params.applicationId,
+          label: params.businessName,
+        },
+        reason: params.reason,
+        changes: params.changes,
+        metadata: {
+          staffEmail: params.staffContext.email,
+          ipAddress: params.staffContext.ipAddress,
+          userAgent: params.staffContext.userAgent,
+          correlationId: params.staffContext.correlationId,
+        },
+        timestamp: params.timestamp,
+        source: {
+          collection: 'partner_applications.auditHistory',
+          id: params.sourceId,
+        },
+      },
+      { session },
+    );
+  }
+
   /**
    * API 1: Create Partner Application (Intake)
    * POST /api/v1/admin/partner-applications
@@ -253,46 +314,86 @@ export class PartnerApplicationService {
       }
     }
 
-    // 4. Create PartnerApplication document with SUBMITTED status and initial audit entry
-    const initialAudit = {
-      action: 'APPLICATION_SUBMITTED',
-      performedBy: staffObjectId,
-      timestamp: new Date(),
-      newStatus: 'SUBMITTED' as const,
-      reason: previousAppObjectId
-        ? `Reapplication submitted linking previous application ${previousAppObjectId.toString()}`
-        : 'Initial partner application submitted',
-      metadata: previousAppObjectId
-        ? { previousApplicationId: previousAppObjectId.toString() }
-        : {},
-    };
+    // 4. Create PartnerApplication document with SUBMITTED status, legacy audit, and canonical audit atomically
+    const auditEntryId = new Types.ObjectId();
+    const eventTimestamp = new Date();
+    const auditReason = previousAppObjectId
+      ? `Reapplication submitted linking previous application ${previousAppObjectId.toString()}`
+      : 'Initial partner application submitted';
 
-    const newApp = new PartnerApplicationModel({
-      businessName: input.businessName,
-      legalName: input.legalName,
-      phone: input.phone,
-      email: input.email,
-      deliveryMode: input.deliveryMode,
-      serviceAreaIds: areaObjectIds,
-      metadata: input.metadata || {},
-      initialUser: {
-        contactName: input.initialUser.contactName,
-        phone: input.initialUser.phone,
-        email: input.initialUser.email,
-      },
-      status: 'SUBMITTED',
-      previousApplicationId: previousAppObjectId,
-      auditHistory: [initialAudit],
+    const createdApp = await withTransaction(async (session) => {
+      const initialAudit = {
+        _id: auditEntryId,
+        action: 'APPLICATION_SUBMITTED',
+        performedBy: staffObjectId,
+        timestamp: eventTimestamp,
+        newStatus: 'SUBMITTED' as const,
+        reason: auditReason,
+        metadata: previousAppObjectId
+          ? { previousApplicationId: previousAppObjectId.toString() }
+          : {},
+      };
+
+      const newApp = new PartnerApplicationModel({
+        businessName: input.businessName,
+        legalName: input.legalName,
+        phone: input.phone,
+        email: input.email,
+        deliveryMode: input.deliveryMode,
+        serviceAreaIds: areaObjectIds,
+        metadata: input.metadata || {},
+        initialUser: {
+          contactName: input.initialUser.contactName,
+          phone: input.initialUser.phone,
+          email: input.initialUser.email,
+        },
+        status: 'SUBMITTED',
+        previousApplicationId: previousAppObjectId,
+        auditHistory: [initialAudit],
+      });
+
+      await newApp.save({ session });
+
+      const sourceId = this.resolveAuditSubdocumentId(
+        newApp.auditHistory as Array<{ _id?: Types.ObjectId }>,
+        auditEntryId,
+      );
+
+      const changes: AuditFieldChange[] = [
+        { field: 'status', oldValue: null, newValue: 'SUBMITTED' },
+      ];
+      if (previousAppObjectId) {
+        changes.push({
+          field: 'previousApplicationId',
+          oldValue: null,
+          newValue: previousAppObjectId.toString(),
+        });
+      }
+
+      await this.emitApplicationAuditEvent(
+        {
+          action: 'APPLICATION_SUBMITTED',
+          staffContext,
+          staffObjectId,
+          applicationId: newApp._id.toString(),
+          businessName: newApp.businessName,
+          reason: auditReason,
+          changes,
+          timestamp: eventTimestamp,
+          sourceId,
+        },
+        session,
+      );
+
+      return newApp;
     });
 
-    await newApp.save();
-
     logger.info(
-      { applicationId: newApp._id, businessName: newApp.businessName, staffId: staffContext.id },
+      { applicationId: createdApp._id, businessName: createdApp.businessName, staffId: staffContext.id },
       'Partner application created successfully',
     );
 
-    return this.formatApplicationDto(newApp);
+    return this.formatApplicationDto(createdApp);
   }
 
   /**
@@ -388,56 +489,96 @@ export class PartnerApplicationService {
     const objectId = this.parseObjectId(id);
     const staffObjectId = this.parseObjectId(staffContext.id, 'Staff User');
 
-    const app = await PartnerApplicationModel.findById(objectId);
-    if (!app) {
-      throw new PartnerApplicationError(
-        'Partner application not found',
-        'APPLICATION_NOT_FOUND',
-        404,
-      );
-    }
+    const auditEntryId = new Types.ObjectId();
+    const eventTimestamp = new Date();
+    const reviewReason = 'Administrative compliance and document review initiated by staff';
 
-    if (app.status === 'UNDER_REVIEW') {
-      throw new PartnerApplicationError(
-        'Partner application is already under review',
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+    const updated = await withTransaction(async (session) => {
+      const app = await PartnerApplicationModel.findById(objectId).session(session);
+      if (!app) {
+        throw new PartnerApplicationError(
+          'Partner application not found',
+          'APPLICATION_NOT_FOUND',
+          404,
+        );
+      }
 
-    if (app.status !== 'SUBMITTED') {
-      throw new PartnerApplicationError(
-        `Cannot move partner application with status "${app.status}" into review`,
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+      if (app.status === 'UNDER_REVIEW') {
+        throw new PartnerApplicationError(
+          'Partner application is already under review',
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
 
-    const updated = await PartnerApplicationModel.findOneAndUpdate(
-      { _id: objectId, status: 'SUBMITTED' },
-      {
-        $set: { status: 'UNDER_REVIEW', assignedStaffUserId: staffObjectId },
-        $push: {
-          auditHistory: {
-            action: 'APPLICATION_UNDER_REVIEW',
-            performedBy: staffObjectId,
-            timestamp: new Date(),
-            previousStatus: 'SUBMITTED',
-            newStatus: 'UNDER_REVIEW',
-            reason: 'Administrative compliance and document review initiated by staff',
+      if (app.status !== 'SUBMITTED') {
+        throw new PartnerApplicationError(
+          `Cannot move partner application with status "${app.status}" into review`,
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
+
+      const prevAssignedStaffId = app.assignedStaffUserId
+        ? app.assignedStaffUserId.toString()
+        : null;
+
+      const lockedApp = await PartnerApplicationModel.findOneAndUpdate(
+        { _id: objectId, status: 'SUBMITTED' },
+        {
+          $set: { status: 'UNDER_REVIEW', assignedStaffUserId: staffObjectId },
+          $push: {
+            auditHistory: {
+              _id: auditEntryId,
+              action: 'APPLICATION_UNDER_REVIEW',
+              performedBy: staffObjectId,
+              timestamp: eventTimestamp,
+              previousStatus: 'SUBMITTED',
+              newStatus: 'UNDER_REVIEW',
+              reason: reviewReason,
+            },
           },
         },
-      },
-      { new: true },
-    );
-
-    if (!updated) {
-      throw new PartnerApplicationError(
-        'Partner application was concurrently modified by another transaction',
-        'CONCURRENT_MODIFICATION',
-        409,
+        { session, new: true },
       );
-    }
+
+      if (!lockedApp) {
+        throw new PartnerApplicationError(
+          'Partner application was concurrently modified by another transaction',
+          'CONCURRENT_MODIFICATION',
+          409,
+        );
+      }
+
+      const sourceId = this.resolveAuditSubdocumentId(
+        lockedApp.auditHistory as Array<{ _id?: Types.ObjectId }>,
+        auditEntryId,
+      );
+
+      await this.emitApplicationAuditEvent(
+        {
+          action: 'APPLICATION_STATUS_CHANGED',
+          staffContext,
+          staffObjectId,
+          applicationId: lockedApp._id.toString(),
+          businessName: lockedApp.businessName,
+          reason: reviewReason,
+          changes: [
+            { field: 'status', oldValue: 'SUBMITTED', newValue: 'UNDER_REVIEW' },
+            {
+              field: 'assignedStaffUserId',
+              oldValue: prevAssignedStaffId,
+              newValue: staffObjectId.toString(),
+            },
+          ],
+          timestamp: eventTimestamp,
+          sourceId,
+        },
+        session,
+      );
+
+      return lockedApp;
+    });
 
     logger.info(
       { applicationId: updated._id, staffId: staffContext.id },
@@ -459,61 +600,99 @@ export class PartnerApplicationService {
     const objectId = this.parseObjectId(id);
     const staffObjectId = this.parseObjectId(staffContext.id, 'Staff User');
 
-    const app = await PartnerApplicationModel.findById(objectId);
-    if (!app) {
-      throw new PartnerApplicationError(
-        'Partner application not found',
-        'APPLICATION_NOT_FOUND',
-        404,
-      );
-    }
+    const auditEntryId = new Types.ObjectId();
+    const eventTimestamp = new Date();
 
-    if (app.status === 'REJECTED') {
-      throw new PartnerApplicationError(
-        'Partner application has already been rejected',
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+    const updated = await withTransaction(async (session) => {
+      const app = await PartnerApplicationModel.findById(objectId).session(session);
+      if (!app) {
+        throw new PartnerApplicationError(
+          'Partner application not found',
+          'APPLICATION_NOT_FOUND',
+          404,
+        );
+      }
 
-    if (app.status === 'APPROVED' || app.status === 'WITHDRAWN') {
-      throw new PartnerApplicationError(
-        `Cannot reject partner application with status "${app.status}"`,
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+      if (app.status === 'REJECTED') {
+        throw new PartnerApplicationError(
+          'Partner application has already been rejected',
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
 
-    const updated = await PartnerApplicationModel.findOneAndUpdate(
-      { _id: objectId, status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] } },
-      {
-        $set: {
-          status: 'REJECTED',
-          refusalReasonCode: input.refusalReasonCode,
-          rejectionReason: input.reason,
-        },
-        $push: {
-          auditHistory: {
-            action: 'APPLICATION_REJECTED',
-            performedBy: staffObjectId,
-            timestamp: new Date(),
-            previousStatus: app.status,
-            newStatus: 'REJECTED',
-            reason: input.reason,
+      if (app.status === 'APPROVED' || app.status === 'WITHDRAWN') {
+        throw new PartnerApplicationError(
+          `Cannot reject partner application with status "${app.status}"`,
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
+
+      const previousStatus = app.status;
+      const previousRefusalCode = app.refusalReasonCode ?? null;
+
+      const lockedApp = await PartnerApplicationModel.findOneAndUpdate(
+        { _id: objectId, status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] } },
+        {
+          $set: {
+            status: 'REJECTED',
             refusalReasonCode: input.refusalReasonCode,
+            rejectionReason: input.reason,
+          },
+          $push: {
+            auditHistory: {
+              _id: auditEntryId,
+              action: 'APPLICATION_REJECTED',
+              performedBy: staffObjectId,
+              timestamp: eventTimestamp,
+              previousStatus,
+              newStatus: 'REJECTED',
+              reason: input.reason,
+              refusalReasonCode: input.refusalReasonCode,
+            },
           },
         },
-      },
-      { new: true },
-    );
-
-    if (!updated) {
-      throw new PartnerApplicationError(
-        'Partner application was concurrently modified by another transaction',
-        'CONCURRENT_MODIFICATION',
-        409,
+        { session, new: true },
       );
-    }
+
+      if (!lockedApp) {
+        throw new PartnerApplicationError(
+          'Partner application was concurrently modified by another transaction',
+          'CONCURRENT_MODIFICATION',
+          409,
+        );
+      }
+
+      const sourceId = this.resolveAuditSubdocumentId(
+        lockedApp.auditHistory as Array<{ _id?: Types.ObjectId }>,
+        auditEntryId,
+      );
+
+      await this.emitApplicationAuditEvent(
+        {
+          action: 'APPLICATION_REJECTED',
+          staffContext,
+          staffObjectId,
+          applicationId: lockedApp._id.toString(),
+          businessName: lockedApp.businessName,
+          reason: input.reason,
+          changes: [
+            { field: 'status', oldValue: previousStatus, newValue: 'REJECTED' },
+            {
+              field: 'refusalReasonCode',
+              oldValue: previousRefusalCode,
+              newValue: input.refusalReasonCode,
+            },
+          ],
+          timestamp: eventTimestamp,
+          sourceId,
+        },
+        session,
+      );
+
+      return lockedApp;
+    });
 
     logger.info(
       {
@@ -539,59 +718,91 @@ export class PartnerApplicationService {
     const objectId = this.parseObjectId(id);
     const staffObjectId = this.parseObjectId(staffContext.id, 'Staff User');
 
-    const app = await PartnerApplicationModel.findById(objectId);
-    if (!app) {
-      throw new PartnerApplicationError(
-        'Partner application not found',
-        'APPLICATION_NOT_FOUND',
-        404,
-      );
-    }
+    const auditEntryId = new Types.ObjectId();
+    const eventTimestamp = new Date();
 
-    if (app.status === 'WITHDRAWN') {
-      throw new PartnerApplicationError(
-        'Partner application has already been withdrawn',
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+    const updated = await withTransaction(async (session) => {
+      const app = await PartnerApplicationModel.findById(objectId).session(session);
+      if (!app) {
+        throw new PartnerApplicationError(
+          'Partner application not found',
+          'APPLICATION_NOT_FOUND',
+          404,
+        );
+      }
 
-    if (app.status === 'APPROVED' || app.status === 'REJECTED') {
-      throw new PartnerApplicationError(
-        `Cannot withdraw partner application with status "${app.status}"`,
-        'INVALID_STATE_TRANSITION',
-        400,
-      );
-    }
+      if (app.status === 'WITHDRAWN') {
+        throw new PartnerApplicationError(
+          'Partner application has already been withdrawn',
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
 
-    const updated = await PartnerApplicationModel.findOneAndUpdate(
-      { _id: objectId, status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] } },
-      {
-        $set: {
-          status: 'WITHDRAWN',
-          rejectionReason: input.reason,
-        },
-        $push: {
-          auditHistory: {
-            action: 'APPLICATION_WITHDRAWN',
-            performedBy: staffObjectId,
-            timestamp: new Date(),
-            previousStatus: app.status,
-            newStatus: 'WITHDRAWN',
-            reason: input.reason,
+      if (app.status === 'APPROVED' || app.status === 'REJECTED') {
+        throw new PartnerApplicationError(
+          `Cannot withdraw partner application with status "${app.status}"`,
+          'INVALID_STATE_TRANSITION',
+          400,
+        );
+      }
+
+      const previousStatus = app.status;
+
+      const lockedApp = await PartnerApplicationModel.findOneAndUpdate(
+        { _id: objectId, status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] } },
+        {
+          $set: {
+            status: 'WITHDRAWN',
+            rejectionReason: input.reason,
+          },
+          $push: {
+            auditHistory: {
+              _id: auditEntryId,
+              action: 'APPLICATION_WITHDRAWN',
+              performedBy: staffObjectId,
+              timestamp: eventTimestamp,
+              previousStatus,
+              newStatus: 'WITHDRAWN',
+              reason: input.reason,
+            },
           },
         },
-      },
-      { new: true },
-    );
-
-    if (!updated) {
-      throw new PartnerApplicationError(
-        'Partner application was concurrently modified by another transaction',
-        'CONCURRENT_MODIFICATION',
-        409,
+        { session, new: true },
       );
-    }
+
+      if (!lockedApp) {
+        throw new PartnerApplicationError(
+          'Partner application was concurrently modified by another transaction',
+          'CONCURRENT_MODIFICATION',
+          409,
+        );
+      }
+
+      const sourceId = this.resolveAuditSubdocumentId(
+        lockedApp.auditHistory as Array<{ _id?: Types.ObjectId }>,
+        auditEntryId,
+      );
+
+      await this.emitApplicationAuditEvent(
+        {
+          action: 'APPLICATION_WITHDRAWN',
+          staffContext,
+          staffObjectId,
+          applicationId: lockedApp._id.toString(),
+          businessName: lockedApp.businessName,
+          reason: input.reason,
+          changes: [
+            { field: 'status', oldValue: previousStatus, newValue: 'WITHDRAWN' },
+          ],
+          timestamp: eventTimestamp,
+          sourceId,
+        },
+        session,
+      );
+
+      return lockedApp;
+    });
 
     logger.info(
       { applicationId: updated._id, staffId: staffContext.id },
@@ -667,6 +878,8 @@ export class PartnerApplicationService {
 
     let createdPartnerDoc: IPartnerDocument | null = null;
     let finalAppDoc: IPartnerApplicationDocument | null = null;
+    const appAuditEntryId = new Types.ObjectId();
+    const appAuditTimestamp = new Date();
 
     try {
       await withTransaction(async (session) => {
@@ -745,9 +958,10 @@ export class PartnerApplicationService {
             $set: { status: 'APPROVED' },
             $push: {
               auditHistory: {
+                _id: appAuditEntryId,
                 action: 'APPLICATION_APPROVED',
                 performedBy: staffObjectId,
-                timestamp: new Date(),
+                timestamp: appAuditTimestamp,
                 previousStatus: app.status,
                 newStatus: 'APPROVED',
                 reason: input.reason,
@@ -888,7 +1102,7 @@ export class PartnerApplicationService {
           );
         }
 
-        // Record canonical audit event in audit_logs
+        // Record canonical partner audit event in audit_logs
         await AuditLogService.recordEvent(
           {
             action: 'PARTNER_STATUS_CHANGED',
@@ -923,6 +1137,29 @@ export class PartnerApplicationService {
             },
           },
           { session },
+        );
+
+        // Record canonical application approval audit event in audit_logs
+        const appAuditSourceId = this.resolveAuditSubdocumentId(
+          lockedApp.auditHistory as Array<{ _id?: Types.ObjectId }>,
+          appAuditEntryId,
+        );
+        await this.emitApplicationAuditEvent(
+          {
+            action: 'APPLICATION_APPROVED',
+            staffContext,
+            staffObjectId,
+            applicationId: lockedApp._id.toString(),
+            businessName: lockedApp.businessName,
+            reason: input.reason,
+            changes: [
+              { field: 'status', oldValue: app.status, newValue: 'APPROVED' },
+              { field: 'partnerId', oldValue: null, newValue: partner._id.toString() },
+            ],
+            timestamp: appAuditTimestamp,
+            sourceId: appAuditSourceId,
+          },
+          session,
         );
 
         createdPartnerDoc = partner;
