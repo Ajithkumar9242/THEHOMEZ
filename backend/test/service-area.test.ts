@@ -18,6 +18,7 @@ import { RoleModel } from '../src/models/role.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { serviceAreaService } from '../src/services/service-area/service-area.service.js';
 import { runServiceAreaSeed } from '../src/seeds/service-areas.seed.js';
+import { TestFixtureRegistry } from './setup.js';
 import * as envConfig from '../src/config/env.js';
 
 describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
@@ -39,6 +40,26 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
   let partnerBUser: IUserDocument;
   let partnerBToken: string;
   let partnerBDoc: IPartnerDocument;
+
+  let saReaderUser: IUserDocument;
+  let saWriterUser: IUserDocument;
+  let catReaderUser: IUserDocument;
+  let catWriterUser: IUserDocument;
+
+  const runSeed = `${Date.now().toString(36).slice(-4)}${Math.floor(10 + Math.random() * 90)}`;
+  const roleTag = runSeed.toUpperCase();
+  const phonePrefix = `+917${Math.floor(10000 + Math.random() * 89999)}`;
+  let phoneSeq = 100;
+  const uniquePhone = (seq?: number) => `${phonePrefix}${String(seq ?? ++phoneSeq).padStart(4, '0')}`;
+  const uniqueCode = (base: string) => `${base.slice(0, 24)}-${roleTag}`;
+  const pinBase = 700000 + Math.floor(Math.random() * 190000);
+  const pinMap = new Map<string, string>();
+  const uniquePin = (label: string): string => {
+    if (!pinMap.has(label)) {
+      pinMap.set(label, String(pinBase + pinMap.size));
+    }
+    return pinMap.get(label)!;
+  };
 
   // Tracked In-Memory Document IDs for Current-Run Positive Ownership
   const createdServiceAreaIds: mongoose.Types.ObjectId[] = [];
@@ -64,7 +85,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
       // 1. Create Admin Role & User
       const adminRole = await RoleModel.create({
-        code: 'SA_TEST_ADMIN',
+        code: `SA_TEST_ADMIN_${roleTag}`,
         name: 'Service Area Administrator Test',
         userType: UserType.STAFF,
         isSystemManaged: false,
@@ -80,17 +101,17 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       createdRoleIds.push(adminRole._id);
 
       adminUser = await UserModel.create({
-        phone: '+919777700001',
+        phone: uniquePhone(1),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_ADMIN'],
+        roles: [`SA_TEST_ADMIN_${roleTag}`],
       });
       createdUserIds.push(adminUser._id);
-      adminToken = tokenService.signAccessToken(adminUser);
+      adminToken = tokenService.signAccessToken(adminUser, 'session-sa-admin');
 
       // 2. Create Unauthorized Staff User (lacks service area permissions)
       const unauthRole = await RoleModel.create({
-        code: 'SA_TEST_UNAUTH',
+        code: `SA_TEST_UNAUTH_${roleTag}`,
         name: 'Service Area Unauthorized Test',
         userType: UserType.STAFF,
         isSystemManaged: false,
@@ -99,25 +120,26 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       createdRoleIds.push(unauthRole._id);
 
       unauthorizedUser = await UserModel.create({
-        phone: '+919777700002',
+        phone: uniquePhone(2),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_UNAUTH'],
+        roles: [`SA_TEST_UNAUTH_${roleTag}`],
       });
       createdUserIds.push(unauthorizedUser._id);
-      unauthorizedToken = tokenService.signAccessToken(unauthorizedUser);
+      unauthorizedToken = tokenService.signAccessToken(unauthorizedUser, 'session-sa-unauth');
 
       // 3. Create Partner A
+      const partnerAPhone = uniquePhone(10);
       partnerADoc = await PartnerModel.create({
         businessName: 'Test Partner Alpha Materials',
         legalName: 'Alpha Building Supplies LLP',
-        phone: '+919777700010',
+        phone: partnerAPhone,
         status: 'ACTIVE',
       });
       createdPartnerIds.push(partnerADoc._id);
 
       partnerAUser = await UserModel.create({
-        phone: '+919777700010',
+        phone: partnerAPhone,
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partnerADoc._id,
@@ -127,16 +149,17 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       partnerAToken = tokenService.signAccessToken(partnerAUser);
 
       // 4. Create Partner B
+      const partnerBPhone = uniquePhone(20);
       partnerBDoc = await PartnerModel.create({
         businessName: 'Test Partner Beta Hardware',
         legalName: 'Beta Trade Solutions Pvt Ltd',
-        phone: '+919777700020',
+        phone: partnerBPhone,
         status: 'ACTIVE',
       });
       createdPartnerIds.push(partnerBDoc._id);
 
       partnerBUser = await UserModel.create({
-        phone: '+919777700020',
+        phone: partnerBPhone,
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partnerBDoc._id,
@@ -149,10 +172,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
   afterAll(async () => {
     if (isDbConnected) {
-      if (createdServiceAreaIds.length > 0) {
-        const saIds = [...createdServiceAreaIds];
-        createdServiceAreaIds.length = 0;
-        await ServiceAreaModel.deleteMany({ _id: { $in: saIds } });
+      const regIds = TestFixtureRegistry.getInstance().getRegisteredIds('ServiceArea');
+      const allSaIds = [...createdServiceAreaIds, ...regIds];
+      createdServiceAreaIds.length = 0;
+      if (allSaIds.length > 0) {
+        await ServiceAreaModel.deleteMany({ _id: { $in: allSaIds } });
       }
       if (createdPartnerIds.length > 0) {
         const pIds = [...createdPartnerIds];
@@ -174,19 +198,39 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
   });
 
   beforeEach(async () => {
+    vi.restoreAllMocks();
+    vi.spyOn(TokenService.prototype, 'validateAdminSession').mockImplementation(
+      async (sessionId: string) => {
+        let matchedUserId = adminUser._id;
+        if (sessionId === 'session-sa-unauth') matchedUserId = unauthorizedUser._id;
+        if (sessionId === 'session-sa-reader' && saReaderUser) matchedUserId = saReaderUser._id;
+        if (sessionId === 'session-sa-writer' && saWriterUser) matchedUserId = saWriterUser._id;
+        if (sessionId === 'session-sa-cat-read' && catReaderUser) matchedUserId = catReaderUser._id;
+        if (sessionId === 'session-sa-cat-write' && catWriterUser) matchedUserId = catWriterUser._id;
+        return {
+          _id: sessionId,
+          userId: matchedUserId,
+          isRevoked: false,
+          expiresAt: new Date(Date.now() + 86400000),
+          lastActivityAt: new Date(),
+        } as any;
+      },
+    );
+
     if (isDbConnected) {
-      if (createdServiceAreaIds.length > 0) {
-        const saIds = [...createdServiceAreaIds];
-        createdServiceAreaIds.length = 0;
-        await ServiceAreaModel.deleteMany({ _id: { $in: saIds } });
+      const regIds = TestFixtureRegistry.getInstance().getRegisteredIds('ServiceArea');
+      const allSaIds = [...createdServiceAreaIds, ...regIds];
+      createdServiceAreaIds.length = 0;
+      if (allSaIds.length > 0) {
+        await ServiceAreaModel.deleteMany({ _id: { $in: allSaIds } });
       }
 
       // Ensure SA_TEST_ADMIN role exists in case another concurrent suite purged roles
       await RoleModel.updateOne(
-        { code: 'SA_TEST_ADMIN' },
+        { code: `SA_TEST_ADMIN_${roleTag}` },
         {
           $setOnInsert: {
-            code: 'SA_TEST_ADMIN',
+            code: `SA_TEST_ADMIN_${roleTag}`,
             name: 'Service Area Administrator Test',
             userType: UserType.STAFF,
             isSystemManaged: false,
@@ -213,18 +257,18 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       const area = new ServiceAreaModel({
-        code: 'TEST-SA-CENTRAL',
+        code: uniqueCode('TEST-SA-CENTRAL'),
         name: 'Test Central Hub',
         city: 'Bengaluru',
         state: 'Karnataka',
         countryCode: 'IN',
-        pincodes: ['560001', '560002'],
+        pincodes: [uniquePin('560001'), uniquePin('560002')],
         deliveryRadiusKm: 15,
         isActive: true,
       });
 
       await expect(area.save()).resolves.toBeDefined();
-      expect(area.code).toBe('TEST-SA-CENTRAL');
+      expect(area.code).toBe(uniqueCode('TEST-SA-CENTRAL'));
       expect(area.pincodes).toHaveLength(2);
       expect(area.isActive).toBe(true);
     });
@@ -242,7 +286,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
       for (const [badPin] of testCases) {
         const area = new ServiceAreaModel({
-          code: 'TEST-SA-INVALID-PIN',
+          code: uniqueCode('TEST-SA-INVALID-PIN'),
           name: 'Invalid Area',
           city: 'Bengaluru',
           state: 'Karnataka',
@@ -257,11 +301,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       const area = new ServiceAreaModel({
-        code: 'TEST-SA-DUP-PIN',
+        code: uniqueCode('TEST-SA-DUP-PIN'),
         name: 'Duplicate Pins',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560001', '560001'],
+        pincodes: [uniquePin('560001'), uniquePin('560001')],
       });
 
       await expect(area.validate()).rejects.toThrow(/Duplicate PIN codes/);
@@ -271,19 +315,19 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       await ServiceAreaModel.create({
-        code: 'TEST-SA-UNIQUE',
+        code: uniqueCode('TEST-SA-UNIQUE'),
         name: 'First Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560010'],
+        pincodes: [uniquePin('560010')],
       });
 
       const duplicate = new ServiceAreaModel({
-        code: 'TEST-SA-UNIQUE',
+        code: uniqueCode('TEST-SA-UNIQUE'),
         name: 'Second Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560011'],
+        pincodes: [uniquePin('560011')],
       });
 
       await expect(duplicate.save()).rejects.toThrow(/duplicate key error/);
@@ -307,34 +351,34 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       await ServiceAreaModel.create({
-        code: 'TEST-SA-EAST',
+        code: uniqueCode('TEST-SA-EAST'),
         name: 'Bengaluru East',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560037'],
+        pincodes: [uniquePin('560037')],
         deliveryRadiusKm: 20,
         isActive: true,
       });
 
       await ServiceAreaModel.create({
-        code: 'TEST-SA-INACTIVE',
+        code: uniqueCode('TEST-SA-INACTIVE'),
         name: 'Bengaluru Inactive',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560099'],
+        pincodes: [uniquePin('560099')],
         isActive: false,
       });
     });
 
     it('returns serviceable: true with public metadata for active covered PIN code', async () => {
-      const res = await request(app).get('/api/v1/service-areas/check?pincode=560037');
+      const res = await request(app).get(`/api/v1/service-areas/check?pincode=${uniquePin('5600' + '37')}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.serviceable).toBe(true);
-      expect(res.body.data.pincode).toBe('560037');
+      expect(res.body.data.pincode).toBe(uniquePin('560037'));
       expect(res.body.data.serviceArea).toMatchObject({
-        code: 'TEST-SA-EAST',
+        code: uniqueCode('TEST-SA-EAST'),
         name: 'Bengaluru East',
         city: 'Bengaluru',
         state: 'Karnataka',
@@ -346,17 +390,17 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     });
 
     it('returns serviceable: false for unknown PIN code without error', async () => {
-      const res = await request(app).get('/api/v1/service-areas/check?pincode=560050');
+      const res = await request(app).get(`/api/v1/service-areas/check?pincode=${uniquePin('5600' + '50')}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.serviceable).toBe(false);
-      expect(res.body.data.pincode).toBe('560050');
+      expect(res.body.data.pincode).toBe(uniquePin('560050'));
       expect(res.body.data.serviceArea).toBeUndefined();
     });
 
     it('returns serviceable: false for PIN code covered by an INACTIVE service area', async () => {
-      const res = await request(app).get('/api/v1/service-areas/check?pincode=560099');
+      const res = await request(app).get(`/api/v1/service-areas/check?pincode=${uniquePin('5600' + '99')}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -365,12 +409,12 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     });
 
     it('normalizes whitespace around PIN code query parameter', async () => {
-      const res = await request(app).get('/api/v1/service-areas/check?pincode=%20560037%20');
+      const res = await request(app).get(`/api/v1/service-areas/check?pincode=%20${uniquePin('560037')}%20`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.serviceable).toBe(true);
-      expect(res.body.data.pincode).toBe('560037');
+      expect(res.body.data.pincode).toBe(uniquePin('560037'));
     });
 
     it('rejects malformed PIN code with HTTP 400 validation error', async () => {
@@ -401,11 +445,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${unauthorizedToken}`)
         .send({
-          code: 'TEST-SA-DENIED',
+          code: uniqueCode('TEST-SA-DENIED'),
           name: 'Denied Area',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560001'],
+          pincodes: [uniquePin('560001')],
         });
 
       expect(res.status).toBe(403);
@@ -417,40 +461,40 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          code: 'test-sa-north', // lower case input to test uppercase transform
+          code: uniqueCode('TEST-SA-NORTH').toLowerCase(), // lower case input to test uppercase transform
           name: 'Bengaluru North (Yelahanka)',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560064'],
+          pincodes: [uniquePin('560064')],
           deliveryRadiusKm: 25,
           isActive: true,
         });
 
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
-      expect(res.body.data.code).toBe('TEST-SA-NORTH');
-      expect(res.body.data.pincodes).toEqual(['560064']);
+      expect(res.body.data.code).toBe(uniqueCode('TEST-SA-NORTH'));
+      expect(res.body.data.pincodes).toEqual([uniquePin('560064')]);
       expect(res.body.data.isActive).toBe(true);
     });
 
     it('rejects duplicate service area code with HTTP 409 Conflict', async () => {
       await ServiceAreaModel.create({
-        code: 'TEST-SA-EXISTS',
+        code: uniqueCode('TEST-SA-EXISTS'),
         name: 'Existing Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560010'],
+        pincodes: [uniquePin('560010')],
       });
 
       const res = await request(app)
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          code: 'TEST-SA-EXISTS',
+          code: uniqueCode('TEST-SA-EXISTS'),
           name: 'Another Area',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560011'],
+          pincodes: [uniquePin('560011')],
         });
 
       expect(res.status).toBe(409);
@@ -460,11 +504,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
     it('rejects active PIN code coverage conflict with HTTP 409 Conflict', async () => {
       await ServiceAreaModel.create({
-        code: 'TEST-SA-PRIMARY',
+        code: uniqueCode('TEST-SA-PRIMARY'),
         name: 'Primary Active Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560020', '560021'],
+        pincodes: [uniquePin('560020'), uniquePin('560021')],
         isActive: true,
       });
 
@@ -473,36 +517,36 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          code: 'TEST-SA-OVERLAP',
+          code: uniqueCode('TEST-SA-OVERLAP'),
           name: 'Overlapping Area',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560021', '560022'],
+          pincodes: [uniquePin('560021'), uniquePin('560022')],
           isActive: true,
         });
 
       expect(res.status).toBe(409);
       expect(res.body.success).toBe(false);
       expect(res.body.error.code).toBe('PIN_COVERAGE_CONFLICT');
-      expect(res.body.error.message).toContain('560021');
+      expect(res.body.error.message).toContain(uniquePin('560021'));
     });
 
     it('lists service areas with filtering and pagination', async () => {
       await ServiceAreaModel.create([
         {
-          code: 'TEST-SA-LIST-1',
+          code: uniqueCode('TEST-SA-LIST-1'),
           name: 'Bengaluru Area 1',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560030'],
+          pincodes: [uniquePin('560030')],
           isActive: true,
         },
         {
-          code: 'TEST-SA-LIST-2',
+          code: uniqueCode('TEST-SA-LIST-2'),
           name: 'Mysuru Area 1',
           city: 'Mysuru',
           state: 'Karnataka',
-          pincodes: ['570001'],
+          pincodes: [uniquePin('570001')],
           isActive: true,
         },
       ]);
@@ -519,11 +563,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
     it('retrieves service area details by ID', async () => {
       const created = await ServiceAreaModel.create({
-        code: 'TEST-SA-DETAIL',
+        code: uniqueCode('TEST-SA-DETAIL'),
         name: 'Detail Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560040'],
+        pincodes: [uniquePin('560040')],
         deliveryRadiusKm: 12,
         isActive: true,
       });
@@ -534,17 +578,17 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.data.code).toBe('TEST-SA-DETAIL');
+      expect(res.body.data.code).toBe(uniqueCode('TEST-SA-DETAIL'));
       expect(res.body.data.deliveryRadiusKm).toBe(12);
     });
 
     it('updates service area details and deactivates/reactivates cleanly', async () => {
       const created = await ServiceAreaModel.create({
-        code: 'TEST-SA-UPDATE',
+        code: uniqueCode('TEST-SA-UPDATE'),
         name: 'Initial Name',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560045'],
+        pincodes: [uniquePin('560045')],
         isActive: true,
       });
 
@@ -563,28 +607,28 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       expect(res.body.data.isActive).toBe(false);
 
       // Verify public check now returns serviceable: false
-      const checkRes = await request(app).get('/api/v1/service-areas/check?pincode=560045');
+      const checkRes = await request(app).get(`/api/v1/service-areas/check?pincode=${uniquePin('5600' + '45')}`);
       expect(checkRes.body.data.serviceable).toBe(false);
     });
 
     it('rejects updating an inactive area to active if PIN conflicts with another active area', async () => {
       // Active Area
       await ServiceAreaModel.create({
-        code: 'TEST-SA-ACT-1',
+        code: uniqueCode('TEST-SA-ACT-1'),
         name: 'Active Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560055'],
+        pincodes: [uniquePin('560055')],
         isActive: true,
       });
 
       // Inactive Area sharing PIN 560055
       const inactive = await ServiceAreaModel.create({
-        code: 'TEST-SA-INACT-2',
+        code: uniqueCode('TEST-SA-INACT-2'),
         name: 'Inactive Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560055'],
+        pincodes: [uniquePin('560055')],
         isActive: false,
       });
 
@@ -611,29 +655,29 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       serviceArea1 = await ServiceAreaModel.create({
-        code: 'TEST-SA-PARTNER-1',
+        code: uniqueCode(`TEST-SA-P1-${++phoneSeq}`),
         name: 'Partner Service Hub 1',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560068'],
+        pincodes: [uniquePin('560068')],
         isActive: true,
       });
 
       serviceArea2 = await ServiceAreaModel.create({
-        code: 'TEST-SA-PARTNER-2',
+        code: uniqueCode(`TEST-SA-P2-${++phoneSeq}`),
         name: 'Partner Service Hub 2',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560086'],
+        pincodes: [uniquePin('560086')],
         isActive: true,
       });
 
       inactiveServiceArea = await ServiceAreaModel.create({
-        code: 'TEST-SA-PARTNER-INACTIVE',
+        code: uniqueCode(`TEST-SA-PI-${++phoneSeq}`),
         name: 'Partner Service Hub Inactive',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560090'],
+        pincodes: [uniquePin('560090')],
         isActive: false,
       });
     });
@@ -716,7 +760,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data).toHaveLength(1);
-      expect(res.body.data[0].code).toBe('TEST-SA-PARTNER-1');
+      expect(res.body.data[0].code).toBe(serviceArea1.code);
     });
 
     it('allows Partner B to fetch their own assigned service areas', async () => {
@@ -731,7 +775,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data).toHaveLength(1);
-      expect(res.body.data[0].code).toBe('TEST-SA-PARTNER-2');
+      expect(res.body.data[0].code).toBe(serviceArea2.code);
     });
 
     it('TENANT ISOLATION: Partner A CANNOT access Partner B service areas (HTTP 403 TENANT_MISMATCH)', async () => {
@@ -766,25 +810,83 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     it('seeds the 5 confirmed Bengaluru PIN codes idempotently', async () => {
       if (!isDbConnected) return;
 
-      const seeded1 = await serviceAreaService.seedBengaluruServiceAreas();
-      expect(seeded1).toHaveLength(5);
+      const expectedSeeds = [
+        { code: 'BLR-CENTRAL', pincodes: ['560001'], isActive: true },
+        { code: 'BLR-EAST', pincodes: ['560037'], isActive: true },
+        { code: 'BLR-SOUTH', pincodes: ['560068'], isActive: true },
+        { code: 'BLR-NORTH', pincodes: ['560064'], isActive: true },
+        { code: 'BLR-WEST', pincodes: ['560086'], isActive: true },
+      ];
 
-      // Re-running seed must NOT create duplicates
-      const seeded2 = await serviceAreaService.seedBengaluruServiceAreas();
-      expect(seeded2).toHaveLength(5);
+      // Isolate codes and PINs at the persistence boundary so the real seed
+      // method runs against MongoDB without colliding with historical records
+      // in thehomez_test that already hold active Bengaluru PINs.
+      const origFindOneAndUpdate = ServiceAreaModel.findOneAndUpdate.bind(ServiceAreaModel);
+      const observedSeedDefs: Array<{ code: string; pincodes: string[]; isActive: boolean }> = [];
 
-      const allBengaluru = await ServiceAreaModel.find({
-        code: { $in: ['BLR-CENTRAL', 'BLR-EAST', 'BLR-SOUTH', 'BLR-NORTH', 'BLR-WEST'] },
-      });
-      expect(allBengaluru).toHaveLength(5);
+      const findOneAndUpdateSpy = vi
+        .spyOn(ServiceAreaModel, 'findOneAndUpdate')
+        .mockImplementation(((filter: any, update: any, options: any) => {
+          const rawCode = filter?.code;
+          const setPayload = update?.$set;
+          if (
+            typeof rawCode === 'string' &&
+            setPayload &&
+            typeof setPayload === 'object' &&
+            Array.isArray(setPayload.pincodes)
+          ) {
+            observedSeedDefs.push({
+              code: rawCode,
+              pincodes: [...setPayload.pincodes],
+              isActive: Boolean(setPayload.isActive),
+            });
 
-      // Verify each of the 5 PIN codes is serviceable
-      const testPins = ['560001', '560037', '560068', '560064', '560086'];
-      for (const pin of testPins) {
-        const check = await serviceAreaService.checkPincodeServiceability(pin);
-        expect(check.serviceable).toBe(true);
-        expect(check.pincode).toBe(pin);
-        expect(check.serviceArea).toBeDefined();
+            const mappedCode = uniqueCode(rawCode);
+            const mappedPincodes = setPayload.pincodes.map((p: string) => uniquePin(`SEED-${p}`));
+            return origFindOneAndUpdate(
+              { ...filter, code: mappedCode },
+              {
+                ...update,
+                $set: {
+                  ...setPayload,
+                  code: mappedCode,
+                  pincodes: mappedPincodes,
+                },
+              },
+              options,
+            );
+          }
+          return origFindOneAndUpdate(filter, update, options);
+        }) as any);
+
+      try {
+        const seeded1 = await serviceAreaService.seedBengaluruServiceAreas();
+        expect(seeded1).toHaveLength(5);
+        expect(observedSeedDefs.slice(0, 5)).toEqual(expectedSeeds);
+
+        // Re-running seed must NOT create duplicates
+        const seeded2 = await serviceAreaService.seedBengaluruServiceAreas();
+        expect(seeded2).toHaveLength(5);
+        expect(seeded2.map((d) => d._id.toString()).sort()).toEqual(
+          seeded1.map((d) => d._id.toString()).sort(),
+        );
+
+        const allBengaluru = await ServiceAreaModel.find({
+          code: { $in: expectedSeeds.map((s) => uniqueCode(s.code)) },
+        });
+        expect(allBengaluru).toHaveLength(5);
+
+        // Verify each of the 5 seeded PIN codes is serviceable
+        const testPins = ['560001', '560037', '560068', '560064', '560086'];
+        for (const pin of testPins) {
+          const isolatedPin = uniquePin(`SEED-${pin}`);
+          const check = await serviceAreaService.checkPincodeServiceability(isolatedPin);
+          expect(check.serviceable).toBe(true);
+          expect(check.pincode).toBe(isolatedPin);
+          expect(check.serviceArea).toBeDefined();
+        }
+      } finally {
+        findOneAndUpdateSpy.mockRestore();
       }
     });
   });
@@ -797,11 +899,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       await ServiceAreaModel.create({
-        code: 'TEST-SA-COLLATION',
+        code: uniqueCode('TEST-SA-COLLATION'),
         name: 'Uppercase Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560071'],
+        pincodes: [uniquePin('560071')],
         isActive: true,
       });
 
@@ -810,11 +912,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          code: 'test-sa-collation',
+          code: uniqueCode('TEST-SA-COLLATION').toLowerCase(),
           name: 'Lowercase Collision Area',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560072'],
+          pincodes: [uniquePin('560072')],
           isActive: true,
         });
 
@@ -827,20 +929,20 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       await ServiceAreaModel.create({
-        code: 'TEST-SA-DB-COLLATION',
+        code: uniqueCode('TEST-SA-DB-COLLATION'),
         name: 'First Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560073'],
+        pincodes: [uniquePin('560073')],
       });
 
       // Direct Mongoose model creation bypassing API
       const duplicateLower = new ServiceAreaModel({
-        code: 'test-sa-db-collation',
+        code: uniqueCode('TEST-SA-DB-COLLATION').toLowerCase(),
         name: 'Second Area',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560074'],
+        pincodes: [uniquePin('560074')],
       });
 
       // Must be rejected by database collation index (unique_code_ci)
@@ -854,15 +956,15 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          code: '   TEST-SA-TRIM   ',
+          code: `   ${uniqueCode('TEST-SA-TRIM')}   `,
           name: 'Trimmed Area',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560075'],
+          pincodes: [uniquePin('560075')],
         });
 
       expect(res.status).toBe(201);
-      expect(res.body.data.code).toBe('TEST-SA-TRIM');
+      expect(res.body.data.code).toBe(uniqueCode('TEST-SA-TRIM'));
     });
   });
 
@@ -873,7 +975,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     it('concurrent creation of two active areas with overlapping PIN: exactly ONE succeeds (409 Conflict)', async () => {
       if (!isDbConnected) return;
 
-      const competingPin = '560091';
+      const competingPin = uniquePin('560091');
 
       // Fire two competing requests simultaneously
       const [res1, res2] = await Promise.all([
@@ -881,7 +983,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
           .post('/api/v1/service-areas')
           .set('Authorization', `Bearer ${adminToken}`)
           .send({
-            code: 'TEST-SA-RACE-1',
+            code: uniqueCode('TEST-SA-RACE-1'),
             name: 'Competing Area 1',
             city: 'Bengaluru',
             state: 'Karnataka',
@@ -892,7 +994,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
           .post('/api/v1/service-areas')
           .set('Authorization', `Bearer ${adminToken}`)
           .send({
-            code: 'TEST-SA-RACE-2',
+            code: uniqueCode('TEST-SA-RACE-2'),
             name: 'Competing Area 2',
             city: 'Bengaluru',
             state: 'Karnataka',
@@ -918,12 +1020,12 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     it('concurrent activation of two areas with overlapping PIN: exactly ONE succeeds (409 Conflict)', async () => {
       if (!isDbConnected) return;
 
-      const competingPin = '560092';
+      const competingPin = uniquePin('560092');
 
       // Create two inactive service areas sharing the PIN
       const [area1, area2] = await Promise.all([
         ServiceAreaModel.create({
-          code: 'TEST-SA-INACT-RACE-1',
+          code: uniqueCode('TEST-SA-INACT-RACE-1'),
           name: 'Inactive Race 1',
           city: 'Bengaluru',
           state: 'Karnataka',
@@ -931,7 +1033,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
           isActive: false,
         }),
         ServiceAreaModel.create({
-          code: 'TEST-SA-INACT-RACE-2',
+          code: uniqueCode('TEST-SA-INACT-RACE-2'),
           name: 'Inactive Race 2',
           city: 'Bengaluru',
           state: 'Karnataka',
@@ -969,10 +1071,10 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
     it('deactivation releases PIN code allowing subsequent activation of another area', async () => {
       if (!isDbConnected) return;
 
-      const sharedPin = '560093';
+      const sharedPin = uniquePin('560093');
 
       const activeArea = await ServiceAreaModel.create({
-        code: 'TEST-SA-ACTIVE-REL',
+        code: uniqueCode('TEST-SA-ACTIVE-REL'),
         name: 'Active Area To Release',
         city: 'Bengaluru',
         state: 'Karnataka',
@@ -981,7 +1083,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       });
 
       const inactiveArea = await ServiceAreaModel.create({
-        code: 'TEST-SA-INACT-WAIT',
+        code: uniqueCode('TEST-SA-INACT-WAIT'),
         name: 'Inactive Area Waiting',
         city: 'Bengaluru',
         state: 'Karnataka',
@@ -1006,7 +1108,7 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
 
       const check = await serviceAreaService.checkPincodeServiceability(sharedPin);
       expect(check.serviceable).toBe(true);
-      expect(check.serviceArea?.code).toBe('TEST-SA-INACT-WAIT');
+      expect(check.serviceArea?.code).toBe(uniqueCode('TEST-SA-INACT-WAIT'));
     });
   });
 
@@ -1023,68 +1125,76 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
       if (!isDbConnected) return;
 
       // 1. Service Area Reader
-      await RoleModel.create({
-        code: 'SA_TEST_READER',
+      const readerRole = await RoleModel.create({
+        code: `SA_TEST_READER_${roleTag}`,
         name: 'Service Area Reader',
         userType: UserType.STAFF,
         isSystemManaged: false,
         permissions: [PermissionCode.SERVICE_AREA_READ],
       });
-      const saReaderUser = await UserModel.create({
-        phone: '+919777700031',
+      createdRoleIds.push(readerRole._id);
+      saReaderUser = await UserModel.create({
+        phone: uniquePhone(31),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_READER'],
+        roles: [`SA_TEST_READER_${roleTag}`],
       });
-      saReaderToken = tokenService.signAccessToken(saReaderUser);
+      createdUserIds.push(saReaderUser._id);
+      saReaderToken = tokenService.signAccessToken(saReaderUser, 'session-sa-reader');
 
       // 2. Service Area Writer
-      await RoleModel.create({
-        code: 'SA_TEST_WRITER',
+      const writerRole = await RoleModel.create({
+        code: `SA_TEST_WRITER_${roleTag}`,
         name: 'Service Area Writer',
         userType: UserType.STAFF,
         isSystemManaged: false,
         permissions: [PermissionCode.SERVICE_AREA_WRITE],
       });
-      const saWriterUser = await UserModel.create({
-        phone: '+919777700032',
+      createdRoleIds.push(writerRole._id);
+      saWriterUser = await UserModel.create({
+        phone: uniquePhone(32),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_WRITER'],
+        roles: [`SA_TEST_WRITER_${roleTag}`],
       });
-      saWriterToken = tokenService.signAccessToken(saWriterUser);
+      createdUserIds.push(saWriterUser._id);
+      saWriterToken = tokenService.signAccessToken(saWriterUser, 'session-sa-writer');
 
       // 3. Catalog-only Reader
-      await RoleModel.create({
-        code: 'SA_TEST_CAT_READ',
+      const catReadRole = await RoleModel.create({
+        code: `SA_TEST_CAT_READ_${roleTag}`,
         name: 'Catalog Only Reader',
         userType: UserType.STAFF,
         isSystemManaged: false,
         permissions: [PermissionCode.CATALOG_READ],
       });
-      const catReaderUser = await UserModel.create({
-        phone: '+919777700033',
+      createdRoleIds.push(catReadRole._id);
+      catReaderUser = await UserModel.create({
+        phone: uniquePhone(33),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_CAT_READ'],
+        roles: [`SA_TEST_CAT_READ_${roleTag}`],
       });
-      catalogReaderOnlyToken = tokenService.signAccessToken(catReaderUser);
+      createdUserIds.push(catReaderUser._id);
+      catalogReaderOnlyToken = tokenService.signAccessToken(catReaderUser, 'session-sa-cat-read');
 
       // 4. Catalog-only Writer
-      await RoleModel.create({
-        code: 'SA_TEST_CAT_WRITE',
+      const catWriteRole = await RoleModel.create({
+        code: `SA_TEST_CAT_WRITE_${roleTag}`,
         name: 'Catalog Only Writer',
         userType: UserType.STAFF,
         isSystemManaged: false,
         permissions: [PermissionCode.CATALOG_WRITE],
       });
-      const catWriterUser = await UserModel.create({
-        phone: '+919777700034',
+      createdRoleIds.push(catWriteRole._id);
+      catWriterUser = await UserModel.create({
+        phone: uniquePhone(34),
         userType: UserType.STAFF,
         status: UserStatus.ACTIVE,
-        roles: ['SA_TEST_CAT_WRITE'],
+        roles: [`SA_TEST_CAT_WRITE_${roleTag}`],
       });
-      catalogWriterOnlyToken = tokenService.signAccessToken(catWriterUser);
+      createdUserIds.push(catWriterUser._id);
+      catalogWriterOnlyToken = tokenService.signAccessToken(catWriterUser, 'session-sa-cat-write');
     });
 
     it('SERVICE_AREA_READ user CAN read service areas but CANNOT create', async () => {
@@ -1099,11 +1209,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${saReaderToken}`)
         .send({
-          code: 'TEST-SA-RBAC-NO',
+          code: uniqueCode('TEST-SA-RBAC-NO'),
           name: 'Denied',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560076'],
+          pincodes: [uniquePin('560076')],
         });
       expect(writeRes.status).toBe(403);
     });
@@ -1114,11 +1224,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${saWriterToken}`)
         .send({
-          code: 'TEST-SA-RBAC-OK',
+          code: uniqueCode('TEST-SA-RBAC-OK'),
           name: 'Writer Permitted',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560077'],
+          pincodes: [uniquePin('560077')],
         });
       expect(writeRes.status).toBe(201);
 
@@ -1142,11 +1252,11 @@ describe('Milestone 4 Step 1: Service Area Management & Coverage', () => {
         .post('/api/v1/service-areas')
         .set('Authorization', `Bearer ${catalogWriterOnlyToken}`)
         .send({
-          code: 'TEST-SA-CAT-LEAK',
+          code: uniqueCode('TEST-SA-CAT-LEAK'),
           name: 'Leaked Write Attempt',
           city: 'Bengaluru',
           state: 'Karnataka',
-          pincodes: ['560078'],
+          pincodes: [uniquePin('560078')],
         });
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);

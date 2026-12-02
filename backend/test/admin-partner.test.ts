@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import crypto from 'node:crypto';
 import request from 'supertest';
 import type { Application } from 'express';
 import { Types } from 'mongoose';
 import { createApp } from '../src/app.js';
-import { connectDatabase } from '../src/database/database.js';
+import { connectDatabase, disconnectDatabase } from '../src/database/database.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
 import { PartnerModel, type IPartnerDocument } from '../src/models/partner.model.js';
 import { ServiceAreaModel } from '../src/models/service-area.model.js';
@@ -22,6 +22,13 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
   let tokenService: TokenService;
   let otpService: OtpService;
   let isDbConnected = false;
+
+  const runSeed = `${Date.now().toString(36)}${Math.floor(10 + Math.random() * 90)}`;
+  const roleTag = runSeed.toUpperCase();
+  const phonePrefix = `+918${Math.floor(10000 + Math.random() * 89999)}`;
+  let phoneSeq = 1000;
+  const uniquePhone = (seq?: number) => `${phonePrefix}${String(seq ?? ++phoneSeq).padStart(4, '0')}`;
+  const uniqueEmail = (local: string, domain = 'thehomez.in') => `${local}-${runSeed}@${domain}`;
 
   // Staff Users & Tokens
   let superAdminUser: IUserDocument;
@@ -97,54 +104,57 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       });
 
       // 1. Service Area
+      const saSuffix = `${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+      const uniquePincode1 = `${Math.floor(810000 + Math.random() * 40000)}`;
+      const uniquePincode2 = `${Math.floor(850000 + Math.random() * 40000)}`;
       testServiceArea = await ServiceAreaModel.create({
-        code: 'TEST-PARTNER-SA-1',
+        code: `SA-P-${saSuffix}`,
         name: 'Bengaluru East Hub',
         city: 'Bengaluru',
         state: 'Karnataka',
-        pincodes: ['560037', '560066'],
+        pincodes: [uniquePincode1, uniquePincode2],
         isActive: true,
       });
 
       // 2. Roles
       const seededRoles = await RoleModel.create([
         {
-          code: 'TEST_ADMIN_PARTNER_SUPER',
+          code: `TEST_ADMIN_PARTNER_SUPER_${roleTag}`,
           name: 'Super Admin Partner Role',
           userType: UserType.STAFF,
           isSystemManaged: false,
           permissions: Object.values(PermissionCode),
         },
         {
-          code: 'TEST_ADMIN_PARTNER_READ_ONLY',
+          code: `TEST_ADMIN_PARTNER_READ_ONLY_${roleTag}`,
           name: 'Partner Read Only Role',
           userType: UserType.STAFF,
           isSystemManaged: false,
           permissions: [PermissionCode.PARTNER_READ],
         },
         {
-          code: 'TEST_ADMIN_PARTNER_VERIFY_ONLY',
+          code: `TEST_ADMIN_PARTNER_VERIFY_ONLY_${roleTag}`,
           name: 'Partner Verify Only Role',
           userType: UserType.STAFF,
           isSystemManaged: false,
           permissions: [PermissionCode.PARTNER_READ, PermissionCode.PARTNER_VERIFY],
         },
         {
-          code: 'TEST_ADMIN_PARTNER_SUSPEND_ONLY',
+          code: `TEST_ADMIN_PARTNER_SUSPEND_ONLY_${roleTag}`,
           name: 'Partner Suspend Only Role',
           userType: UserType.STAFF,
           isSystemManaged: false,
           permissions: [PermissionCode.PARTNER_READ, PermissionCode.PARTNER_SUSPEND],
         },
         {
-          code: 'TEST_ADMIN_PARTNER_NO_PERM',
+          code: `TEST_ADMIN_PARTNER_NO_PERM_${roleTag}`,
           name: 'Staff No Partner Perm Role',
           userType: UserType.STAFF,
           isSystemManaged: false,
           permissions: [PermissionCode.CATALOG_READ],
         },
         {
-          code: 'TEST_ADMIN_PARTNER_OPERATIVE',
+          code: `TEST_ADMIN_PARTNER_OPERATIVE_${roleTag}`,
           name: 'Partner Operative Role',
           userType: UserType.PARTNER,
           isSystemManaged: false,
@@ -157,8 +167,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       activePartner = await PartnerModel.create({
         businessName: 'Apex Building Solutions',
         legalName: 'Apex Infra Materials Ltd',
-        phone: '+919977000001',
-        email: 'ops@apexinfra.com',
+        phone: uniquePhone(1),
+        email: uniqueEmail('ops', 'apexinfra.com'),
         serviceAreaIds: [testServiceArea._id],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -168,8 +178,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       pendingPartner = await PartnerModel.create({
         businessName: 'Karnataka Brick Works',
         legalName: 'KBW Suppliers LLP',
-        phone: '+919977000002',
-        email: 'contact@kbwbricks.com',
+        phone: uniquePhone(2),
+        email: uniqueEmail('contact', 'kbwbricks.com'),
         serviceAreaIds: [testServiceArea._id],
         status: 'PENDING_VERIFICATION',
         deliveryMode: DeliveryMode.PLATFORM_MANAGED,
@@ -179,8 +189,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       inactivePartner = await PartnerModel.create({
         businessName: 'Decan Aggregates Depot',
         legalName: 'Decan Aggregates Pvt Ltd',
-        phone: '+919977000003',
-        email: 'depot@decanagg.com',
+        phone: uniquePhone(3),
+        email: uniqueEmail('depot', 'decanagg.com'),
         serviceAreaIds: [],
         status: 'INACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -188,10 +198,10 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       });
 
       suspendedPartner = await PartnerModel.create({
-        businessName: 'Malabar Steel Fabricators',
+        businessName: `Malabar Steel Fabricators ${runSeed}`,
         legalName: 'Malabar Steels Ltd',
-        phone: '+919977000004',
-        email: 'admin@malabarsteels.com',
+        phone: uniquePhone(4),
+        email: uniqueEmail('admin', 'malabarsteels.com'),
         serviceAreaIds: [testServiceArea._id],
         status: 'SUSPENDED',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -201,62 +211,62 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       // 4. Test Users
       const createdUsers = await UserModel.create([
         {
-          phone: '+919977100001',
-          email: 'superadmin-part@thehomez.in',
+          phone: uniquePhone(101),
+          email: uniqueEmail('superadmin-part'),
           userType: UserType.STAFF,
           status: UserStatus.ACTIVE,
-          roles: ['TEST_ADMIN_PARTNER_SUPER'],
+          roles: [`TEST_ADMIN_PARTNER_SUPER_${roleTag}`],
         },
         {
-          phone: '+919977100002',
-          email: 'reader-part@thehomez.in',
+          phone: uniquePhone(102),
+          email: uniqueEmail('reader-part'),
           userType: UserType.STAFF,
           status: UserStatus.ACTIVE,
-          roles: ['TEST_ADMIN_PARTNER_READ_ONLY'],
+          roles: [`TEST_ADMIN_PARTNER_READ_ONLY_${roleTag}`],
         },
         {
-          phone: '+919977100003',
-          email: 'verifier-part@thehomez.in',
+          phone: uniquePhone(103),
+          email: uniqueEmail('verifier-part'),
           userType: UserType.STAFF,
           status: UserStatus.ACTIVE,
-          roles: ['TEST_ADMIN_PARTNER_VERIFY_ONLY'],
+          roles: [`TEST_ADMIN_PARTNER_VERIFY_ONLY_${roleTag}`],
         },
         {
-          phone: '+919977100004',
-          email: 'suspender-part@thehomez.in',
+          phone: uniquePhone(104),
+          email: uniqueEmail('suspender-part'),
           userType: UserType.STAFF,
           status: UserStatus.ACTIVE,
-          roles: ['TEST_ADMIN_PARTNER_SUSPEND_ONLY'],
+          roles: [`TEST_ADMIN_PARTNER_SUSPEND_ONLY_${roleTag}`],
         },
         {
-          phone: '+919977100005',
-          email: 'noperm-part@thehomez.in',
+          phone: uniquePhone(105),
+          email: uniqueEmail('noperm-part'),
           userType: UserType.STAFF,
           status: UserStatus.ACTIVE,
-          roles: ['TEST_ADMIN_PARTNER_NO_PERM'],
+          roles: [`TEST_ADMIN_PARTNER_NO_PERM_${roleTag}`],
         },
         {
-          phone: '+919977100006',
-          email: 'regular-cust@thehomez.in',
+          phone: uniquePhone(106),
+          email: uniqueEmail('regular-cust'),
           userType: UserType.CUSTOMER,
           status: UserStatus.ACTIVE,
           roles: [],
         },
         {
-          phone: '+919977100007',
-          email: 'partner-user-active@thehomez.in',
+          phone: uniquePhone(107),
+          email: uniqueEmail('partner-user-active'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: activePartner._id,
-          roles: ['TEST_ADMIN_PARTNER_OPERATIVE'],
+          roles: [`TEST_ADMIN_PARTNER_OPERATIVE_${roleTag}`],
         },
         {
-          phone: '+919977100008',
-          email: 'partner-user-suspended@thehomez.in',
+          phone: uniquePhone(108),
+          email: uniqueEmail('partner-user-suspended'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: suspendedPartner._id,
-          roles: ['TEST_ADMIN_PARTNER_OPERATIVE'],
+          roles: [`TEST_ADMIN_PARTNER_OPERATIVE_${roleTag}`],
         },
       ]);
 
@@ -269,14 +279,33 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       activePartnerUser = createdUsers[6]!;
       suspendedPartnerUser = createdUsers[7]!;
 
-      superAdminToken = tokenService.signAccessToken(superAdminUser);
-      partnerReaderToken = tokenService.signAccessToken(partnerReaderStaff);
-      partnerVerifierToken = tokenService.signAccessToken(partnerVerifierStaff);
-      partnerSuspenderToken = tokenService.signAccessToken(partnerSuspenderStaff);
-      staffNoPartnerPermToken = tokenService.signAccessToken(staffNoPartnerPerm);
+      superAdminToken = tokenService.signAccessToken(superAdminUser, 'session-superadmin');
+      partnerReaderToken = tokenService.signAccessToken(partnerReaderStaff, 'session-reader');
+      partnerVerifierToken = tokenService.signAccessToken(partnerVerifierStaff, 'session-verifier');
+      partnerSuspenderToken = tokenService.signAccessToken(partnerSuspenderStaff, 'session-suspender');
+      staffNoPartnerPermToken = tokenService.signAccessToken(staffNoPartnerPerm, 'session-noperm');
       regularCustomerToken = tokenService.signAccessToken(regularCustomer);
       activePartnerUserToken = tokenService.signAccessToken(activePartnerUser);
     }
+  });
+
+  beforeEach(() => {
+    vi.spyOn(TokenService.prototype, 'validateAdminSession').mockImplementation(
+      async (sessionId: string) => {
+        let matchedUserId = superAdminUser._id;
+        if (sessionId === 'session-reader') matchedUserId = partnerReaderStaff._id;
+        if (sessionId === 'session-verifier') matchedUserId = partnerVerifierStaff._id;
+        if (sessionId === 'session-suspender') matchedUserId = partnerSuspenderStaff._id;
+        if (sessionId === 'session-noperm') matchedUserId = staffNoPartnerPerm._id;
+        return {
+          _id: sessionId,
+          userId: matchedUserId,
+          isRevoked: false,
+          expiresAt: new Date(Date.now() + 86400000),
+          lastActivityAt: new Date(),
+        } as any;
+      },
+    );
   });
 
   afterEach(() => {
@@ -440,7 +469,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
     it('filters partner directory by search term across businessName', async () => {
       const res = await request(app)
-        .get('/api/v1/admin/partners?search=Malabar')
+        .get(`/api/v1/admin/partners?search=${encodeURIComponent(`Malabar Steel Fabricators ${runSeed}`)}`)
         .set('Authorization', `Bearer ${partnerReaderToken}`);
 
       expect(res.status).toBe(200);
@@ -517,14 +546,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       expect(res.body.data.id).toBe(activePartner._id.toString());
       expect(res.body.data.businessName).toBe('Apex Building Solutions');
       expect(res.body.data.serviceAreas.length).toBe(1);
-      expect(res.body.data.serviceAreas[0].code).toBe('TEST-PARTNER-SA-1');
+      expect(res.body.data.serviceAreas[0].code).toBe(testServiceArea.code);
       expect(res.body.data.linkedUserCount).toBe(1);
     });
 
     it('sanitizes sensitive metadata fields (passwordHash, secret, token, otp) from detail view', async () => {
       const partnerWithSecrets = await PartnerModel.create({
         businessName: 'Secret Sanitization Partner',
-        phone: '+919977000009',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -567,7 +596,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('allows caller with PARTNER_SUSPEND when targeting SUSPENDED', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Temporary Suspend Test Partner',
-        phone: '+919977200001',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -601,7 +630,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('allows caller with PARTNER_VERIFY when targeting INACTIVE', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Temporary Inactive Test Partner',
-        phone: '+919977200002',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -775,7 +804,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: PENDING_VERIFICATION -> INACTIVE succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Pending to Inactive Partner',
-        phone: '+919977300001',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'PENDING_VERIFICATION',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -796,7 +825,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: PENDING_VERIFICATION -> SUSPENDED succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Pending to Suspended Partner',
-        phone: '+919977300002',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'PENDING_VERIFICATION',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -817,7 +846,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: ACTIVE -> INACTIVE succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Active to Inactive Partner',
-        phone: '+919977300003',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -838,7 +867,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: ACTIVE -> SUSPENDED succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Active to Suspended Partner',
-        phone: '+919977300004',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -859,7 +888,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: INACTIVE -> SUSPENDED succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Inactive to Suspended Partner',
-        phone: '+919977300005',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'INACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -880,7 +909,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('Permitted: SUSPENDED -> INACTIVE succeeds', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Suspended to Inactive Partner',
-        phone: '+919977300006',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'SUSPENDED',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -903,15 +932,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('rolls back partner status and leaves tokens unrevoked if audit log insertion fails', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Audit Fail Rollback Partner',
-        phone: '+919977800001',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
       });
 
       const pUser = await UserModel.create({
-        phone: '+919977800002',
-        email: 'audit-fail-user@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('audit-fail-user'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -922,7 +951,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
         userId: pUser._id,
         userType: UserType.PARTNER,
         familyId: new Types.ObjectId().toString(),
-        tokenHash: 'dummy_active_part_refresh_rollback_1',
+        tokenHash: `dummy_active_part_refresh_rollback_1_${runSeed}_${runSeed}`,
         expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         isRevoked: false,
       });
@@ -958,15 +987,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('rolls back partner status and creates no audit log if token revocation fails', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Token Fail Rollback Partner',
-        phone: '+919977800003',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
       });
 
       const pUser = await UserModel.create({
-        phone: '+919977800004',
-        email: 'token-fail-user@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('token-fail-user'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -977,7 +1006,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
         userId: pUser._id,
         userType: UserType.PARTNER,
         familyId: new Types.ObjectId().toString(),
-        tokenHash: 'dummy_active_part_refresh_rollback_2',
+        tokenHash: `dummy_active_part_refresh_rollback_2_${runSeed}_${runSeed}`,
         expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         isRevoked: false,
       });
@@ -1013,7 +1042,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('returns 409 CONCURRENT_MODIFICATION on concurrent status mutation conflict', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Concurrency Test Partner',
-        phone: '+919977800005',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1037,7 +1066,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('failed status mutation (validation or business rule) creates NO audit record', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Failed Mutation Audit Guard Partner',
-        phone: '+919977800006',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1061,7 +1090,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('revokes active refresh tokens across multiple linked partner users (1:N multi-user tenant)', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Multi User Tenant Partner',
-        phone: '+919977800007',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1069,8 +1098,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       // Create 2 linked partner users
       const pUser1 = await UserModel.create({
-        phone: '+919977800008',
-        email: 'multi-user-1@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('multi-user-1'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -1078,8 +1107,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       });
 
       const pUser2 = await UserModel.create({
-        phone: '+919977800009',
-        email: 'multi-user-2@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('multi-user-2'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -1091,7 +1120,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
           userId: pUser1._id,
           userType: UserType.PARTNER,
           familyId: new Types.ObjectId().toString(),
-          tokenHash: 'dummy_active_part_refresh_multi_1',
+          tokenHash: `dummy_active_part_refresh_multi_1_${runSeed}_${runSeed}`,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           isRevoked: false,
         },
@@ -1099,7 +1128,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
           userId: pUser2._id,
           userType: UserType.PARTNER,
           familyId: new Types.ObjectId().toString(),
-          tokenHash: 'dummy_active_part_refresh_multi_2',
+          tokenHash: `dummy_active_part_refresh_multi_2_${runSeed}_${runSeed}`,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           isRevoked: false,
         },
@@ -1127,7 +1156,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('leaves unrelated partner users tokens untouched during status mutation', async () => {
       const partnerA = await PartnerModel.create({
         businessName: 'Partner A Target',
-        phone: '+919977800010',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1135,15 +1164,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       const partnerB = await PartnerModel.create({
         businessName: 'Partner B Unrelated',
-        phone: '+919977800011',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
       });
 
       const userA = await UserModel.create({
-        phone: '+919977800012',
-        email: 'user-a@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('user-a'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partnerA._id,
@@ -1151,8 +1180,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
       });
 
       const userB = await UserModel.create({
-        phone: '+919977800013',
-        email: 'user-b@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('user-b'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partnerB._id,
@@ -1164,7 +1193,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
           userId: userA._id,
           userType: UserType.PARTNER,
           familyId: new Types.ObjectId().toString(),
-          tokenHash: 'dummy_active_part_refresh_unrelated_a',
+          tokenHash: `dummy_active_part_refresh_unrelated_a_${runSeed}_${runSeed}`,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           isRevoked: false,
         },
@@ -1172,7 +1201,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
           userId: userB._id,
           userType: UserType.PARTNER,
           familyId: new Types.ObjectId().toString(),
-          tokenHash: 'dummy_active_part_refresh_unrelated_b',
+          tokenHash: `dummy_active_part_refresh_unrelated_b_${runSeed}_${runSeed}`,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           isRevoked: false,
         },
@@ -1198,15 +1227,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('does NOT modify individual linked UserModel.status values during partner mutation', async () => {
       const partner = await PartnerModel.create({
         businessName: 'User Status Preservation Partner',
-        phone: '+919977800014',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
       });
 
       const pUser = await UserModel.create({
-        phone: '+919977800015',
-        email: 'user-preservation@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('user-preservation'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -1229,15 +1258,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('reactivation does NOT restore previously revoked refresh tokens', async () => {
       const partner = await PartnerModel.create({
         businessName: 'No Token Restoration Partner',
-        phone: '+919977800016',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
       });
 
       const pUser = await UserModel.create({
-        phone: '+919977800017',
-        email: 'no-restore-user@thehomez.in',
+        phone: uniquePhone(),
+        email: uniqueEmail('no-restore-user'),
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
         partnerId: partner._id,
@@ -1248,7 +1277,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
         userId: pUser._id,
         userType: UserType.PARTNER,
         familyId: new Types.ObjectId().toString(),
-        tokenHash: 'dummy_active_part_refresh_no_restore',
+        tokenHash: `dummy_active_part_refresh_no_restore_${runSeed}_${runSeed}`,
         expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         isRevoked: false,
       });
@@ -1296,15 +1325,15 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
         const p = await PartnerModel.create({
           businessName: `Transition Test Partner ${fromStatus}->${toStatus}`,
-          phone: `+9199778000${phoneSuffix}`,
+          phone: uniquePhone(),
           serviceAreaIds: [],
           status: fromStatus,
           deliveryMode: DeliveryMode.PARTNER_MANAGED,
         });
 
         const u = await UserModel.create({
-          phone: `+9199778001${phoneSuffix}`,
-          email: `trans-user-${i}@thehomez.in`,
+          phone: uniquePhone(),
+          email: uniqueEmail(`trans-user-${i}`),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: p._id,
@@ -1315,7 +1344,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
           userId: u._id,
           userType: UserType.PARTNER,
           familyId: new Types.ObjectId().toString(),
-          tokenHash: `dummy_active_part_refresh_trans_${i}`,
+          tokenHash: `dummy_active_part_refresh_trans_${i}_${runSeed}`,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           isRevoked: false,
         });
@@ -1341,7 +1370,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('returns chronological audit history for staff with PARTNER_READ', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Audit History Query Partner',
-        phone: '+919977500001',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1390,7 +1419,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     it('audit history endpoint strictly filters by PARTNER_STATUS_CHANGED action', async () => {
       const partner = await PartnerModel.create({
         businessName: 'Audit Action Filter Partner',
-        phone: '+919977500002',
+        phone: uniquePhone(),
         serviceAreaIds: [],
         status: 'ACTIVE',
         deliveryMode: DeliveryMode.PARTNER_MANAGED,
@@ -1577,8 +1606,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('blocks PARTNER caller whose parent partner is INACTIVE with 403 PARTNER_NOT_ACTIVE', async () => {
         const inactivePartnerUser = await UserModel.create({
-          phone: '+919977600002',
-          email: 'inactive-partner-user@thehomez.in',
+          phone: uniquePhone(),
+          email: uniqueEmail('inactive-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: inactivePartner._id,
@@ -1596,8 +1625,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('blocks PARTNER caller whose parent partner is PENDING_VERIFICATION with 403 PARTNER_NOT_ACTIVE', async () => {
         const pendingPartnerUser = await UserModel.create({
-          phone: '+919977600003',
-          email: 'pending-partner-user@thehomez.in',
+          phone: uniquePhone(),
+          email: uniqueEmail('pending-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: pendingPartner._id,
@@ -1615,8 +1644,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('blocks PARTNER caller with non-existent parent partner document with 403 PARTNER_NOT_FOUND', async () => {
         const ghostPartnerUser = await UserModel.create({
-          phone: '+919977600004',
-          email: 'ghost-partner-user@thehomez.in',
+          phone: uniquePhone(),
+          email: uniqueEmail('ghost-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: new Types.ObjectId(),
@@ -1634,8 +1663,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('blocks PARTNER caller with missing partnerId with 403 PARTNER_CONTEXT_REQUIRED', async () => {
         const orphanedPartnerUser = await UserModel.create({
-          phone: '+919977600005',
-          email: 'orphaned-partner@thehomez.in',
+          phone: uniquePhone(),
+          email: uniqueEmail('orphaned-partner'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           // partnerId intentionally omitted
@@ -1708,8 +1737,8 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('rejects rotation and revokes family when parent partner is INACTIVE', async () => {
         const inUser = await UserModel.create({
-          phone: '+919977600010',
-          email: 'in-user-rotate@thehomez.in',
+          phone: uniquePhone(),
+          email: uniqueEmail('in-user-rotate'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: inactivePartner._id,
@@ -1777,14 +1806,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     describe('Touchpoint 3 — OtpService.verifyOtp', () => {
       it('allows OTP verification when parent partner is ACTIVE', async () => {
         const config = getConfig();
-        const phone = '+919977700010';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);
 
         await UserModel.create({
           phone,
-          email: 'otp-active-partner-user@thehomez.in',
+          email: uniqueEmail('otp-active-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: activePartner._id,
@@ -1809,14 +1838,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('rejects OTP verification with 403 PARTNER_NOT_ACTIVE when parent partner is SUSPENDED', async () => {
         const config = getConfig();
-        const phone = '+919977700011';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);
 
         await UserModel.create({
           phone,
-          email: 'otp-suspended-partner-user@thehomez.in',
+          email: uniqueEmail('otp-suspended-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: suspendedPartner._id,
@@ -1844,14 +1873,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('rejects OTP verification with 403 PARTNER_NOT_ACTIVE when parent partner is INACTIVE', async () => {
         const config = getConfig();
-        const phone = '+919977700012';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);
 
         await UserModel.create({
           phone,
-          email: 'otp-inactive-partner-user@thehomez.in',
+          email: uniqueEmail('otp-inactive-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: inactivePartner._id,
@@ -1879,14 +1908,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('rejects OTP verification with 403 PARTNER_NOT_FOUND when parent partner document is missing', async () => {
         const config = getConfig();
-        const phone = '+919977700013';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);
 
         await UserModel.create({
           phone,
-          email: 'otp-missing-partner-user@thehomez.in',
+          email: uniqueEmail('otp-missing-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           partnerId: new Types.ObjectId(),
@@ -1914,14 +1943,14 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
 
       it('rejects OTP verification with 403 PARTNER_CONTEXT_REQUIRED when partnerId is missing', async () => {
         const config = getConfig();
-        const phone = '+919977700014';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);
 
         await UserModel.create({
           phone,
-          email: 'otp-noid-partner-user@thehomez.in',
+          email: uniqueEmail('otp-noid-partner-user'),
           userType: UserType.PARTNER,
           status: UserStatus.ACTIVE,
           // partnerId intentionally omitted
@@ -1952,7 +1981,7 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
     describe('Authentication Non-Regression Guarantees', () => {
       it('Customer OTP authentication & auto-provisioning continues to work normally', async () => {
         const config = getConfig();
-        const phone = '+919977700020';
+        const phone = uniquePhone();
         const plainOtp = '123456';
         const pepper = config.auth.otp.pepperSecret;
         const hashedOtp = hashOtp(plainOtp, pepper);

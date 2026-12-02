@@ -144,9 +144,17 @@ export class ServiceAreaController {
    */
   public async updateServiceArea(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const actor = req.user ? { id: req.user.id, email: req.user.email } : undefined;
+      const auditMetadata = {
+        correlationId: req.correlationId,
+        ipAddress: req.ip || req.socket?.remoteAddress,
+        userAgent: req.get('user-agent'),
+      };
       const serviceArea = await serviceAreaService.updateServiceArea(
         req.params.id as string,
         req.body,
+        actor,
+        auditMetadata,
       );
 
       const response: IApiResponse<typeof serviceArea> = {
@@ -217,9 +225,17 @@ export class ServiceAreaController {
     next: NextFunction,
   ): Promise<void> {
     try {
+      const actor = req.user ? { id: req.user.id, email: req.user.email } : undefined;
+      const auditMetadata = {
+        correlationId: req.correlationId,
+        ipAddress: req.ip || req.socket?.remoteAddress,
+        userAgent: req.get('user-agent'),
+      };
       const partner = await serviceAreaService.assignPartnerServiceAreas(
         req.params.partnerId as string,
         req.body.serviceAreaIds,
+        actor,
+        auditMetadata,
       );
 
       const response: IApiResponse<{ partnerId: string; serviceAreaIds: string[] }> = {

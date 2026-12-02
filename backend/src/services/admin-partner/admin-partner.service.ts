@@ -1580,6 +1580,7 @@ export class AdminPartnerService {
       );
     }
 
+    const expectedStatus = doc.status;
     const now = new Date();
     const rejectionReason = targetStatus === 'REJECTED' ? input.rejectionReason?.trim() : null;
 
@@ -1598,6 +1599,14 @@ export class AdminPartnerService {
         throw new AdminPartnerError('Document not found', 'DOCUMENT_NOT_FOUND', 404);
       }
 
+      if (freshDoc.status !== expectedStatus) {
+        throw new AdminPartnerError(
+          'Document review status could not be updated due to a concurrent conflict or status change',
+          'CONCURRENT_MODIFICATION',
+          409,
+        );
+      }
+
       if (freshDoc.status === targetStatus) {
         throw new AdminPartnerError(
           `Document is already ${targetStatus.toLowerCase()}`,
@@ -1606,7 +1615,7 @@ export class AdminPartnerService {
         );
       }
 
-      const currentStatus = freshDoc.status;
+      const currentStatus = expectedStatus;
 
       const updateResult = await PartnerModel.updateOne(
         {

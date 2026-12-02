@@ -18,6 +18,7 @@ import {
 import { RbacService } from '../src/services/rbac/rbac.service.js';
 import { UserModel } from '../src/models/user.model.js';
 import { cloudinaryPrivateStorageAdapter } from '../src/services/storage/cloudinary-private-storage.service.js';
+import { AuditLogService } from '../src/services/audit/audit-log.service.js';
 
 describe('Phase 1A P1A-09: Expiring Signed Download URL (GET /api/v1/admin/partners/:partnerId/documents/:docId/signed-url)', () => {
   let app: Application;
@@ -125,7 +126,8 @@ describe('Phase 1A P1A-09: Expiring Signed Download URL (GET /api/v1/admin/partn
     });
 
     // Default spy for audit log creation
-    vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+    vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue([{ _id: new Types.ObjectId() }] as any);
+    vi.spyOn(AuditLogService, 'recordEvent').mockResolvedValue({} as any);
   });
 
   // Helper to build a mock document
@@ -539,7 +541,9 @@ describe('Phase 1A P1A-09: Expiring Signed Download URL (GET /api/v1/admin/partn
         }),
       } as any);
 
-      const auditSpy = vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      const auditSpy = vi
+        .spyOn(PartnerAuditLogModel, 'create')
+        .mockResolvedValue([{ _id: new Types.ObjectId() }] as any);
 
       const res = await request(app)
         .get(`/api/v1/admin/partners/${mockPartnerId.toHexString()}/documents/${mockDocId.toHexString()}/signed-url`)
@@ -547,7 +551,7 @@ describe('Phase 1A P1A-09: Expiring Signed Download URL (GET /api/v1/admin/partn
 
       expect(res.status).toBe(200);
       expect(auditSpy).toHaveBeenCalledTimes(1);
-      const auditPayload = auditSpy.mock.calls[0][0] as any;
+      const [auditPayload] = auditSpy.mock.calls[0][0] as any;
       expect(auditPayload.partnerId.toString()).toBe(mockPartnerId.toHexString());
       expect(auditPayload.staffUserId.toString()).toBe(mockStaffUserId.toHexString());
       expect(auditPayload.action).toBe('PARTNER_DOCUMENT_ACCESSED');

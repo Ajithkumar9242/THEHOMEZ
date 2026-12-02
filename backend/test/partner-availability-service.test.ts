@@ -18,12 +18,27 @@ import {
   type IUserPrincipal,
   type ISetPartnerProductAvailabilityDto,
 } from '@thehomez/shared-types';
+import { TestFixtureRegistry } from './setup.js';
 
 describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain Service Tests', () => {
   const availabilityService = new PartnerAvailabilityService();
 
   const dummyUserId = new Types.ObjectId();
   let categoryId: Types.ObjectId;
+
+  const pinBase = 620000 + Math.floor(Math.random() * 60000);
+  const sa1Pin1 = String(pinBase);
+  const sa1Pin2 = String(pinBase + 1);
+  const sa2Pin1 = String(pinBase + 2);
+  const sa2Pin2 = String(pinBase + 3);
+  const inactivePin = String(pinBase + 4);
+
+  const phonePrefix = `+916${Math.floor(10000 + Math.random() * 89999)}`;
+  let phoneSeq = 10;
+  const uniquePhone = (seq?: number) => `${phonePrefix}${String(seq ?? ++phoneSeq).padStart(4, '0')}`;
+  const partnerAPhone = uniquePhone(1);
+  const partnerBPhone = uniquePhone(2);
+  const suspendedPartnerPhone = uniquePhone(3);
 
   // Service Areas
   let activeServiceArea1: IServiceAreaDocument;
@@ -53,6 +68,10 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
   let foreignVariant: IProductVariantDocument;
   const createdPartnerProductIds: Types.ObjectId[] = [];
   const createdVariantIds: Types.ObjectId[] = [];
+  const createdPartnerIds: Types.ObjectId[] = [];
+  const createdProductIds: Types.ObjectId[] = [];
+  const createdServiceAreaIds: Types.ObjectId[] = [];
+  const createdCategoryIds: Types.ObjectId[] = [];
 
   beforeAll(async () => {
     await connectDatabase();
@@ -77,6 +96,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       displayOrder: 1,
     });
     categoryId = category._id;
+    createdCategoryIds.push(category._id);
 
     // 2. Fixture: Service Areas
     activeServiceArea1 = await ServiceAreaModel.create({
@@ -85,9 +105,10 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       city: 'Bengaluru',
       state: 'Karnataka',
       countryCode: 'IN',
-      pincodes: ['560001', '560002'],
+      pincodes: [sa1Pin1, sa1Pin2],
       isActive: true,
     });
+    createdServiceAreaIds.push(activeServiceArea1._id);
 
     activeServiceArea2 = await ServiceAreaModel.create({
       code: `SVC-SA-BLR-S-${Date.now()}`,
@@ -95,9 +116,10 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       city: 'Bengaluru',
       state: 'Karnataka',
       countryCode: 'IN',
-      pincodes: ['560068', '560069'],
+      pincodes: [sa2Pin1, sa2Pin2],
       isActive: true,
     });
+    createdServiceAreaIds.push(activeServiceArea2._id);
 
     inactiveServiceArea = await ServiceAreaModel.create({
       code: `SVC-SA-INACTIVE-${Date.now()}`,
@@ -105,43 +127,47 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       city: 'Bengaluru',
       state: 'Karnataka',
       countryCode: 'IN',
-      pincodes: ['560099'],
+      pincodes: [inactivePin],
       isActive: false,
     });
+    createdServiceAreaIds.push(inactiveServiceArea._id);
 
     // 3. Fixture: Partners
     // Partner A assigned to SA1 and SA2
     partnerA = await PartnerModel.create({
       businessName: 'Partner A Building Supplies',
-      phone: '+919877700001',
+      phone: partnerAPhone,
       serviceAreaIds: [activeServiceArea1._id, activeServiceArea2._id],
       status: 'ACTIVE',
       deliveryMode: 'PARTNER_MANAGED',
     });
+    createdPartnerIds.push(partnerA._id);
 
     // Partner B assigned to SA1 only
     partnerB = await PartnerModel.create({
       businessName: 'Partner B Timber & Steel',
-      phone: '+919877700002',
+      phone: partnerBPhone,
       serviceAreaIds: [activeServiceArea1._id],
       status: 'ACTIVE',
       deliveryMode: 'PLATFORM_MANAGED',
     });
+    createdPartnerIds.push(partnerB._id);
 
     // Suspended Partner
     suspendedPartner = await PartnerModel.create({
       businessName: 'Suspended Merchant Ltd',
-      phone: '+919877700003',
+      phone: suspendedPartnerPhone,
       serviceAreaIds: [activeServiceArea1._id],
       status: 'SUSPENDED',
       deliveryMode: 'PARTNER_MANAGED',
     });
+    createdPartnerIds.push(suspendedPartner._id);
 
     // 4. Fixture: Principals
     principalPartnerA = {
       id: dummyUserId.toString(),
       userType: UserType.PARTNER,
-      phone: '+919877700001',
+      phone: partnerAPhone,
       roles: ['PARTNER_OPERATOR'],
       partnerId: partnerA._id.toString(),
       permissions: [
@@ -153,7 +179,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
     principalPartnerB = {
       id: new Types.ObjectId().toString(),
       userType: UserType.PARTNER,
-      phone: '+919877700002',
+      phone: partnerBPhone,
       roles: ['PARTNER_OPERATOR'],
       partnerId: partnerB._id.toString(),
       permissions: [
@@ -165,7 +191,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
     principalStaffAdmin = {
       id: new Types.ObjectId().toString(),
       userType: UserType.STAFF,
-      phone: '+919877700099',
+      phone: uniquePhone(99),
       roles: ['SUPER_ADMIN'],
       permissions: [
         PermissionCode.PARTNER_AVAILABILITY_READ,
@@ -178,7 +204,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
     principalStaffReadOnly = {
       id: new Types.ObjectId().toString(),
       userType: UserType.STAFF,
-      phone: '+919877700098',
+      phone: uniquePhone(98),
       roles: ['SUPPORT'],
       permissions: [PermissionCode.PARTNER_AVAILABILITY_READ],
     };
@@ -186,7 +212,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
     principalUnauthorized = {
       id: new Types.ObjectId().toString(),
       userType: UserType.CUSTOMER,
-      phone: '+919877700097',
+      phone: uniquePhone(97),
       roles: ['B2C_CUSTOMER'],
       permissions: [PermissionCode.CUSTOMER_READ],
     };
@@ -305,41 +331,67 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
   });
 
   afterAll(async () => {
-    const partnerIds = [partnerId1, partnerId2, suspendedPartnerId].filter(Boolean);
-    const productIds = [
-      standaloneProductId1,
-      standaloneProductId2,
-      draftProductId,
-      multiVariantParentId,
-      foreignParent?._id,
-    ].filter(Boolean);
-    const areaIds = [serviceAreaId1, serviceAreaId2, inactiveServiceAreaId].filter(Boolean);
-    const catIds = [categoryId, subcategoryId].filter(Boolean);
+    const mergeUniqueIds = (targetName: string, extra: Array<Types.ObjectId | undefined>) => {
+      const registry = TestFixtureRegistry.getInstance();
+      const combined = [...registry.getRegisteredIds(targetName), ...extra.filter((id): id is Types.ObjectId => Boolean(id))];
+      const byHex = new Map<string, Types.ObjectId>();
+      for (const id of combined) {
+        byHex.set(id.toString(), id);
+      }
+      return Array.from(byHex.values());
+    };
 
-    if (createdPartnerProductIds.length > 0) {
-      const ppIds = [...createdPartnerProductIds];
+    try {
+      const ppIds = mergeUniqueIds('PartnerProduct', createdPartnerProductIds);
       createdPartnerProductIds.length = 0;
-      await PartnerProductModel.deleteMany({ _id: { $in: ppIds } });
-    }
-    if (partnerIds.length > 0) {
-      await PartnerModel.deleteMany({ _id: { $in: partnerIds } });
-    }
-    const variantIds = [childVariant1?._id, childVariant2?._id, draftVariant?._id, foreignVariant?._id].filter(Boolean);
-    const allVariantIds = Array.from(new Set([...variantIds, ...createdVariantIds]));
-    if (allVariantIds.length > 0) {
+      if (ppIds.length > 0) {
+        await PartnerProductModel.deleteMany({ _id: { $in: ppIds } });
+      }
+
+      const partnerIds = mergeUniqueIds('Partner', createdPartnerIds);
+      createdPartnerIds.length = 0;
+      if (partnerIds.length > 0) {
+        await PartnerModel.deleteMany({ _id: { $in: partnerIds } });
+      }
+
+      const variantIds = mergeUniqueIds('ProductVariant', [
+        ...createdVariantIds,
+        childVariant1?._id,
+        childVariant2?._id,
+        draftVariant?._id,
+        foreignVariant?._id,
+      ]);
       createdVariantIds.length = 0;
-      await ProductVariantModel.deleteMany({ _id: { $in: allVariantIds } });
+      if (variantIds.length > 0) {
+        await ProductVariantModel.deleteMany({ _id: { $in: variantIds } });
+      }
+
+      const productIds = mergeUniqueIds('Product', [
+        ...createdProductIds,
+        standaloneProduct?._id,
+        draftProduct?._id,
+        multiVariantParent?._id,
+        foreignParent?._id,
+      ]);
+      createdProductIds.length = 0;
+      if (productIds.length > 0) {
+        await ProductModel.deleteMany({ _id: { $in: productIds } });
+      }
+
+      const areaIds = mergeUniqueIds('ServiceArea', createdServiceAreaIds);
+      createdServiceAreaIds.length = 0;
+      if (areaIds.length > 0) {
+        await ServiceAreaModel.deleteMany({ _id: { $in: areaIds } });
+      }
+
+      const catIds = mergeUniqueIds('Category', [...createdCategoryIds, categoryId]);
+      createdCategoryIds.length = 0;
+      if (catIds.length > 0) {
+        await CategoryModel.deleteMany({ _id: { $in: catIds } });
+      }
+    } finally {
+      await disconnectDatabase();
     }
-    if (productIds.length > 0) {
-      await ProductModel.deleteMany({ _id: { $in: productIds } });
-    }
-    if (areaIds.length > 0) {
-      await ServiceAreaModel.deleteMany({ _id: { $in: areaIds } });
-    }
-    if (catIds.length > 0) {
-      await CategoryModel.deleteMany({ _id: { $in: catIds } });
-    }
-    await disconnectDatabase();
   });
 
   // ============================================================================
@@ -521,7 +573,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       const principalSuspended: IUserPrincipal = {
         id: new Types.ObjectId().toString(),
         userType: UserType.PARTNER,
-        phone: '+919877700003',
+        phone: suspendedPartnerPhone,
         roles: ['PARTNER_OPERATOR'],
         partnerId: suspendedPartner._id.toString(),
         permissions: [
@@ -956,7 +1008,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       const res = await availabilityService.resolveStorefrontAvailability(
         standaloneProduct._id.toString(),
         null,
-        '560001', // SA1 PIN
+        sa1Pin1, // SA1 PIN
       );
 
       expect(res.availabilityUnknown).toBe(false);
@@ -987,7 +1039,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       const res = await availabilityService.resolveStorefrontAvailability(
         multiVariantParent._id.toString(),
         childVariant2._id.toString(),
-        '560001',
+        sa1Pin1,
       );
 
       expect(res.isAvailable).toBe(true);
@@ -997,18 +1049,20 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
 
     it('suppresses availability immediately when active partner is suspended (AC-AVAIL-11)', async () => {
       // Create a dedicated partner
+      const tempPartnerPhone = uniquePhone(50);
       const tempPartner = await PartnerModel.create({
         businessName: 'Temporary Partner',
-        phone: '+919877700050',
+        phone: tempPartnerPhone,
         serviceAreaIds: [activeServiceArea1._id],
         status: 'ACTIVE',
         deliveryMode: 'PARTNER_MANAGED',
       });
+      createdPartnerIds.push(tempPartner._id);
 
       const tempPrincipal: IUserPrincipal = {
         id: new Types.ObjectId().toString(),
         userType: UserType.PARTNER,
-        phone: '+919877700050',
+        phone: tempPartnerPhone,
         roles: ['PARTNER_OPERATOR'],
         partnerId: tempPartner._id.toString(),
         permissions: [
@@ -1044,7 +1098,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       const res = await availabilityService.resolveStorefrontAvailability(
         standaloneProduct._id.toString(),
         null,
-        '560001',
+        sa1Pin1,
       );
 
       // Instantly suppressed: suspended partner stock is excluded!
@@ -1056,7 +1110,7 @@ describe('Milestone 4 Step 6: Subtask 6.3A — PartnerAvailabilityService Domain
       const res = await availabilityService.resolveStorefrontAvailability(
         standaloneProduct._id.toString(),
         null,
-        '560001',
+        sa1Pin1,
       );
 
       const resObj = res as Record<string, unknown>;

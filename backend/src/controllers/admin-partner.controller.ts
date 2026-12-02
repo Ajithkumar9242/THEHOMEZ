@@ -374,9 +374,17 @@ export class AdminPartnerController {
   ): Promise<void> => {
     try {
       const partnerId = String(req.params.partnerId);
+      const actor = req.user ? { id: req.user.id, email: req.user.email } : undefined;
+      const auditMetadata = {
+        correlationId: req.correlationId,
+        ipAddress: req.ip || req.socket?.remoteAddress,
+        userAgent: req.get('user-agent'),
+      };
       const partner = await serviceAreaService.assignPartnerServiceAreas(
         partnerId,
         req.body.serviceAreaIds,
+        actor,
+        auditMetadata,
       );
 
       const response: IApiResponse<{ partnerId: string; serviceAreaIds: string[] }> = {

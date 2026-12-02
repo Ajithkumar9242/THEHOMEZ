@@ -10,6 +10,7 @@ import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { PartnerAuditLogModel } from '../src/models/partner-audit-log.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { RbacService } from '../src/services/rbac/rbac.service.js';
+import { AuditLogService } from '../src/services/audit/audit-log.service.js';
 import * as TransactionModule from '../src/database/transaction.js';
 import { UserType, UserStatus, PermissionCode, DeliveryMode } from '@thehomez/shared-types';
 
@@ -186,6 +187,8 @@ describe('P1A-13: Partner Profile Edit API (PUT /api/v1/admin/partners/:partnerI
     vi.spyOn(ServiceAreaModel, 'find').mockReturnValue({
       lean: vi.fn().mockResolvedValue([]),
     } as any);
+
+    vi.spyOn(AuditLogService, 'recordEvent').mockResolvedValue({} as any);
   });
 
   describe('1. Authentication & Authorization Guards', () => {
@@ -396,7 +399,9 @@ describe('P1A-13: Partner Profile Edit API (PUT /api/v1/admin/partners/:partnerI
 
       const userUpdateOneSpy = vi.spyOn(UserModel, 'updateOne');
       const tokenUpdateManySpy = vi.spyOn(RefreshTokenModel, 'updateMany');
-      const auditCreateSpy = vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValueOnce([] as any);
+      const auditCreateSpy = vi
+        .spyOn(PartnerAuditLogModel, 'create')
+        .mockResolvedValueOnce([{ _id: new Types.ObjectId() }] as any);
 
       const res = await request(app)
         .put(`/api/v1/admin/partners/${mockPartnerId}`)
@@ -560,8 +565,8 @@ describe('P1A-13: Partner Profile Edit API (PUT /api/v1/admin/partners/:partnerI
 
       const auditCreateSpy = vi
         .spyOn(PartnerAuditLogModel, 'create')
-        .mockResolvedValueOnce([] as any) // operator cred audit
-        .mockResolvedValueOnce([] as any); // partner profile audit
+        .mockResolvedValueOnce([{ _id: new Types.ObjectId() }] as any) // operator cred audit
+        .mockResolvedValueOnce([{ _id: new Types.ObjectId() }] as any); // partner profile audit
 
       const res = await request(app)
         .put(`/api/v1/admin/partners/${mockPartnerId}`)

@@ -12,8 +12,21 @@ import {
 } from '@thehomez/shared-types';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../../models/service-area.model.js';
 import { PartnerModel, type IPartnerDocument } from '../../models/partner.model.js';
+import { PartnerAuditLogModel } from '../../models/partner-audit-log.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
 import { withTransaction } from '../../database/transaction.js';
 import { logger } from '../../logger/logger.js';
+
+export interface IServiceAreaAuditActor {
+  id: string;
+  email?: string;
+}
+
+export interface IServiceAreaAuditMetadata {
+  correlationId?: string;
+  ipAddress?: string;
+  userAgent?: string;
+}
 
 export class ServiceAreaError extends Error {
   constructor(
@@ -322,10 +335,46 @@ export class ServiceAreaService {
     return this.formatServiceArea(area);
   }
 
+  private mapDuplicateKeyError(err: unknown, code: string): never {
+    const mongoErr = err as {
+      code?: number;
+      message?: string;
+      keyPattern?: Record<string, unknown>;
+    } | null;
+    if (mongoErr?.code === 11000) {
+      const errMsg = mongoErr.message ?? '';
+      const keyPattern = mongoErr.keyPattern;
+      if (
+        keyPattern?.pincodes ||
+        errMsg.includes('unique_active_pincodes') ||
+        errMsg.includes('pincodes')
+      ) {
+        throw new ServiceAreaError(
+          'PIN code coverage conflict: One or more PIN codes are already assigned to an active service area.',
+          'PIN_COVERAGE_CONFLICT',
+          409,
+        );
+      }
+      if (keyPattern?.code || errMsg.includes('unique_code') || errMsg.includes('code')) {
+        throw new ServiceAreaError(
+          `Service area with code "${code}" already exists`,
+          'SERVICE_AREA_CODE_EXISTS',
+          409,
+        );
+      }
+    }
+    throw err;
+  }
+
   /**
    * Administrative: Update an existing service area.
    */
-  public async updateServiceArea(id: string, dto: IUpdateServiceAreaDto): Promise<IServiceArea> {
+  public async updateServiceArea(
+    id: string,
+    dto: IUpdateServiceAreaDto,
+    actor?: IServiceAreaAuditActor,
+    auditMetadata?: IServiceAreaAuditMetadata,
+  ): Promise<IServiceArea> {
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new ServiceAreaError('Invalid service area ID format', 'INVALID_ID', 400);
     }
@@ -367,6 +416,7 @@ export class ServiceAreaService {
       dto.pincodes !== undefined ? this.normalizePincodes(dto.pincodes) : area.pincodes;
 
     const isDeactivation = area.isActive === true && nextIsActive === false;
+    const isActivation = area.isActive === false && nextIsActive === true;
 
     if (isDeactivation) {
       await withTransaction(async (session) => {
@@ -430,9 +480,84 @@ export class ServiceAreaService {
         area.isActive = false;
         area.pincodes = nextPincodes;
         await area.save({ session });
+
+        if (actor?.id) {
+          await AuditLogService.recordEvent(
+            {
+              action: 'SERVICE_AREA_DEACTIVATED',
+              actor: {
+                id: actor.id,
+                type: 'STAFF',
+                email: actor.email,
+              },
+              target: {
+                entityType: 'SERVICE_AREA',
+                entityId: area._id.toString(),
+                label: `${area.code} (${area.name})`,
+              },
+              reason: `Service area ${area.code} deactivated`,
+              changes: [{ field: 'isActive', oldValue: true, newValue: false }],
+              metadata: {
+                code: area.code,
+                pincodesCount: area.pincodes.length,
+                ipAddress: auditMetadata?.ipAddress,
+                userAgent: auditMetadata?.userAgent,
+                correlationId: auditMetadata?.correlationId,
+              },
+            },
+            { session },
+          );
+        }
       });
+    } else if (isActivation) {
+      const conflict = await this.findActivePincodeConflicts(nextPincodes, area._id);
+      if (conflict) {
+        throw new ServiceAreaError(
+          `PIN code coverage conflict: PIN(s) [${conflict.conflictingPincodes.join(', ')}] are already assigned to active service area "${conflict.conflictingAreaCode}". An active PIN code cannot be ambiguously assigned to multiple active service areas.`,
+          'PIN_COVERAGE_CONFLICT',
+          409,
+        );
+      }
+
+      try {
+        await withTransaction(async (session) => {
+          area.isActive = true;
+          area.pincodes = nextPincodes;
+          await area.save({ session });
+
+          if (actor?.id) {
+            await AuditLogService.recordEvent(
+              {
+                action: 'SERVICE_AREA_ACTIVATED',
+                actor: {
+                  id: actor.id,
+                  type: 'STAFF',
+                  email: actor.email,
+                },
+                target: {
+                  entityType: 'SERVICE_AREA',
+                  entityId: area._id.toString(),
+                  label: `${area.code} (${area.name})`,
+                },
+                reason: `Service area ${area.code} activated`,
+                changes: [{ field: 'isActive', oldValue: false, newValue: true }],
+                metadata: {
+                  code: area.code,
+                  pincodesCount: area.pincodes.length,
+                  ipAddress: auditMetadata?.ipAddress,
+                  userAgent: auditMetadata?.userAgent,
+                  correlationId: auditMetadata?.correlationId,
+                },
+              },
+              { session },
+            );
+          }
+        });
+      } catch (err: unknown) {
+        this.mapDuplicateKeyError(err, area.code);
+      }
     } else {
-      // If service area is active or being activated, ensure no PIN conflict with other active service areas
+      // If service area remains active, ensure no PIN conflict with other active service areas
       if (nextIsActive) {
         const conflict = await this.findActivePincodeConflicts(nextPincodes, area._id);
         if (conflict) {
@@ -450,34 +575,7 @@ export class ServiceAreaService {
       try {
         await area.save();
       } catch (err: unknown) {
-        const mongoErr = err as {
-          code?: number;
-          message?: string;
-          keyPattern?: Record<string, unknown>;
-        } | null;
-        if (mongoErr?.code === 11000) {
-          const errMsg = mongoErr.message ?? '';
-          const keyPattern = mongoErr.keyPattern;
-          if (
-            keyPattern?.pincodes ||
-            errMsg.includes('unique_active_pincodes') ||
-            errMsg.includes('pincodes')
-          ) {
-            throw new ServiceAreaError(
-              'PIN code coverage conflict: One or more PIN codes are already assigned to an active service area.',
-              'PIN_COVERAGE_CONFLICT',
-              409,
-            );
-          }
-          if (keyPattern?.code || errMsg.includes('unique_code') || errMsg.includes('code')) {
-            throw new ServiceAreaError(
-              `Service area with code "${area.code}" already exists`,
-              'SERVICE_AREA_CODE_EXISTS',
-              409,
-            );
-          }
-        }
-        throw err;
+        this.mapDuplicateKeyError(err, area.code);
       }
     }
 
@@ -527,6 +625,8 @@ export class ServiceAreaService {
   public async assignPartnerServiceAreas(
     partnerId: string,
     serviceAreaIds: string[],
+    actor?: IServiceAreaAuditActor,
+    auditMetadata?: IServiceAreaAuditMetadata,
   ): Promise<IPartnerDocument> {
     if (!mongoose.Types.ObjectId.isValid(partnerId)) {
       throw new ServiceAreaError('Invalid partner ID format', 'INVALID_ID', 400);
@@ -596,8 +696,11 @@ export class ServiceAreaService {
       }
     }
 
-    if (partner.status === 'ACTIVE') {
-      await withTransaction(async (session) => {
+    const previousServiceAreaIds = (partner.serviceAreaIds ?? []).map((id) => id.toString());
+    const nextServiceAreaIds = objectIds.map((id) => id.toString());
+
+    await withTransaction(async (session) => {
+      if (partner.status === 'ACTIVE') {
         if (objectIds.length === 0) {
           throw new ServiceAreaError(
             'An active partner must retain at least one active assigned service area.',
@@ -634,11 +737,78 @@ export class ServiceAreaService {
         }
 
         partner.serviceAreaIds = objectIds;
-      });
-    } else {
-      partner.serviceAreaIds = objectIds;
-      await partner.save();
-    }
+      } else {
+        partner.serviceAreaIds = objectIds;
+        await partner.save({ session });
+      }
+
+      if (actor?.id) {
+        const [legacyAudit] = await PartnerAuditLogModel.create(
+          [
+            {
+              partnerId: partner._id,
+              staffUserId: new mongoose.Types.ObjectId(actor.id),
+              action: 'PARTNER_SERVICE_AREAS_ASSIGNED',
+              previousState: { serviceAreaIds: previousServiceAreaIds },
+              newState: { serviceAreaIds: nextServiceAreaIds },
+              reason: `Assigned ${nextServiceAreaIds.length} service area(s) to partner`,
+              metadata: {
+                staffEmail: actor.email,
+                ipAddress: auditMetadata?.ipAddress,
+                userAgent: auditMetadata?.userAgent,
+                correlationId: auditMetadata?.correlationId,
+              },
+            },
+          ],
+          { session },
+        );
+
+        if (!legacyAudit) {
+          throw new ServiceAreaError(
+            'Failed to record legacy partner service area audit log',
+            'LEGACY_AUDIT_CREATION_FAILED',
+            500,
+          );
+        }
+
+        await AuditLogService.recordEvent(
+          {
+            action: 'PARTNER_SERVICE_AREAS_ASSIGNED',
+            actor: {
+              id: actor.id,
+              type: 'STAFF',
+              email: actor.email,
+            },
+            target: {
+              entityType: 'PARTNER',
+              entityId: partner._id.toString(),
+              label: partner.businessName,
+            },
+            reason: `Assigned ${nextServiceAreaIds.length} service area(s) to partner`,
+            changes: [
+              {
+                field: 'serviceAreaIds',
+                oldValue: previousServiceAreaIds,
+                newValue: nextServiceAreaIds,
+              },
+            ],
+            metadata: {
+              assignedCount: nextServiceAreaIds.length,
+              partnerStatus: partner.status,
+              staffEmail: actor.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+            source: {
+              collection: 'partner_audit_logs',
+              id: legacyAudit._id.toString(),
+            },
+          },
+          { session },
+        );
+      }
+    });
 
     logger.info(
       { partnerId: partner._id, assignedCount: objectIds.length },
