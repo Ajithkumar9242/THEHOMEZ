@@ -11,7 +11,8 @@ import type { SourceCursor } from './types.js';
 export type CheckpointErrorCode =
   | 'COMPETING_LEASE_ACTIVE'
   | 'MALFORMED_CHECKPOINT_LEASE'
-  | 'LEASE_FENCING_LOST';
+  | 'LEASE_FENCING_LOST'
+  | 'DUPLICATE_RUN_ID';
 
 export class CheckpointError extends Error {
   constructor(
@@ -84,25 +85,37 @@ export class MigrationCheckpointService {
       }
 
       // Expired lease: atomic takeover fenced on valid expired Date
-      const takenOver = await AuditMigrationCheckpointModel.findOneAndUpdate(
-        {
-          _id: existingRunning._id,
-          status: 'RUNNING',
-          leaseExpiresAt: { $type: 'date', $lte: now },
-        },
-        {
-          $set: {
-            runId: params.runId,
-            leaseOwnerId,
-            leaseAcquiredAt: now,
-            leaseExpiresAt,
-            heartbeatAt: now,
-            cutoffTimestamp: params.cutoffTimestamp,
-            lastError: null,
+      let takenOver: IAuditMigrationCheckpointDocument | null;
+      try {
+        takenOver = await AuditMigrationCheckpointModel.findOneAndUpdate(
+          {
+            _id: existingRunning._id,
+            status: 'RUNNING',
+            leaseExpiresAt: { $type: 'date', $lte: now },
           },
-        },
-        { new: true },
-      );
+          {
+            $set: {
+              runId: params.runId,
+              leaseOwnerId,
+              leaseAcquiredAt: now,
+              leaseExpiresAt,
+              heartbeatAt: now,
+              cutoffTimestamp: params.cutoffTimestamp,
+              lastError: null,
+            },
+          },
+          { new: true },
+        );
+      } catch (err: unknown) {
+        const mongoErr = err as { code?: number };
+        if (mongoErr?.code === 11000) {
+          throw new CheckpointError(
+            'DUPLICATE_RUN_ID',
+            `Cannot take over expired lease for ${params.sourceCollection}: runId "${params.runId}" already exists`,
+          );
+        }
+        throw err;
+      }
 
       if (!takenOver) {
         throw new CheckpointError(
@@ -259,7 +272,8 @@ export class MigrationCheckpointService {
   }
 
   /**
-   * Finalizes a checkpoint run (COMPLETED, HALTED_ANOMALY, or FAILED), fenced on leaseOwnerId.
+   * Finalizes a checkpoint run (COMPLETED, HALTED_ANOMALY, or FAILED),
+   * fenced on RUNNING status, leaseOwnerId, and unexpired leaseExpiresAt.
    */
   public async finalizeCheckpoint(
     checkpointId: string,
@@ -267,22 +281,37 @@ export class MigrationCheckpointService {
     status: Exclude<MigrationRunStatus, 'RUNNING'>,
     lastError?: string | null,
     session?: ClientSession,
+    deltas?: Partial<AdvanceCheckpointParams['deltas']>,
   ): Promise<void> {
+    const now = new Date();
+    const incFields: Record<string, number> = {};
+    if (deltas?.processed) incFields.processedCount = deltas.processed;
+    if (deltas?.migrated) incFields.migratedCount = deltas.migrated;
+    if (deltas?.quarantined) incFields.quarantinedCount = deltas.quarantined;
+    if (deltas?.skippedDuplicate) incFields.skippedDuplicateCount = deltas.skippedDuplicate;
+    if (deltas?.anomaly) incFields.anomalyCount = deltas.anomaly;
+
+    const updateDoc: Record<string, unknown> = {
+      $set: {
+        status,
+        leaseOwnerId: null,
+        leaseExpiresAt: null,
+        heartbeatAt: now,
+        ...(lastError !== undefined ? { lastError: lastError ? lastError.slice(0, 500) : null } : {}),
+      },
+    };
+    if (Object.keys(incFields).length > 0) {
+      updateDoc.$inc = incFields;
+    }
+
     const updateRes = await AuditMigrationCheckpointModel.updateOne(
       {
         _id: checkpointId,
         status: 'RUNNING',
         leaseOwnerId,
+        leaseExpiresAt: { $type: 'date', $gt: now },
       },
-      {
-        $set: {
-          status,
-          leaseOwnerId: null,
-          leaseExpiresAt: null,
-          heartbeatAt: new Date(),
-          ...(lastError !== undefined ? { lastError: lastError ? lastError.slice(0, 500) : null } : {}),
-        },
-      },
+      updateDoc,
       session ? { session } : undefined,
     );
 

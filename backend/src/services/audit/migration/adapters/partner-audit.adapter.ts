@@ -11,7 +11,7 @@ import type {
   SourceCursor,
 } from '../types.js';
 import {
-  buildCompoundCursorFilter,
+  fetchCreatedAtBatch,
   makeQuarantine,
   toObjectIdHex,
   toValidDate,
@@ -50,21 +50,12 @@ export class PartnerAuditSourceAdapter
     batchSize: number,
     cutoffTimestamp: Date,
   ): Promise<AdapterBatchFetchResult<IPartnerAuditLogDocument>> {
-    const filter = buildCompoundCursorFilter(cursor, cutoffTimestamp);
-    const items = await PartnerAuditLogModel.find(filter)
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(batchSize)
-      .lean<IPartnerAuditLogDocument[]>();
-
-    const last = items[items.length - 1];
-    const nextCursor: SourceCursor = last
-      ? {
-          timestamp: toValidDate(last.createdAt) ?? cursor.timestamp,
-          id: toObjectIdHex(last._id) ?? cursor.id,
-        }
-      : cursor;
-
-    return { items, nextCursor };
+    return fetchCreatedAtBatch<IPartnerAuditLogDocument>(
+      PartnerAuditLogModel,
+      cursor,
+      batchSize,
+      cutoffTimestamp,
+    );
   }
 
   public mapItem(doc: IPartnerAuditLogDocument): AdapterItemOutcome[] {

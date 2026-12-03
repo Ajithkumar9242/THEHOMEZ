@@ -9,7 +9,7 @@ import type {
   SourceCursor,
 } from '../types.js';
 import {
-  buildCompoundCursorFilter,
+  fetchCreatedAtBatch,
   makeQuarantine,
   toObjectIdHex,
   toValidDate,
@@ -33,21 +33,12 @@ export class PartnerAvailabilitySourceAdapter
     batchSize: number,
     cutoffTimestamp: Date,
   ): Promise<AdapterBatchFetchResult<IPartnerAvailabilityHistoryDocument>> {
-    const filter = buildCompoundCursorFilter(cursor, cutoffTimestamp);
-    const items = await PartnerAvailabilityHistoryModel.find(filter)
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(batchSize)
-      .lean<IPartnerAvailabilityHistoryDocument[]>();
-
-    const last = items[items.length - 1];
-    const nextCursor: SourceCursor = last
-      ? {
-          timestamp: toValidDate(last.createdAt) ?? cursor.timestamp,
-          id: toObjectIdHex(last._id) ?? cursor.id,
-        }
-      : cursor;
-
-    return { items, nextCursor };
+    return fetchCreatedAtBatch<IPartnerAvailabilityHistoryDocument>(
+      PartnerAvailabilityHistoryModel,
+      cursor,
+      batchSize,
+      cutoffTimestamp,
+    );
   }
 
   public mapItem(doc: IPartnerAvailabilityHistoryDocument): AdapterItemOutcome[] {

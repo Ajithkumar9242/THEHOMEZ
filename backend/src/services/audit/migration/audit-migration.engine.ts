@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
 import type { AuditProvenanceSourceCollection } from '@thehomez/shared-types';
 import { AuditLogModel } from '../../../models/audit-log.model.js';
 import { AuditMigrationQuarantineModel } from '../../../models/audit-migration-quarantine.model.js';
 import { withTransaction } from '../../../database/transaction.js';
+import { parseMongoUri } from '../../../database/test-guard.js';
 import { AuditLogService } from '../audit-log.service.js';
 import {
   migrationCheckpointService,
@@ -23,9 +25,17 @@ import type {
   SourceCursor,
 } from './types.js';
 
+const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0']);
+const REQUIRED_STAGE_B_TEST_DB = 'thehomez_test';
+
 export class MigrationSafetyError extends Error {
   constructor(
-    public readonly code: 'EXECUTION_NOT_AUTHORIZED' | 'PRODUCTION_EXECUTION_BLOCKED' | 'UNSUPPORTED_SOURCE',
+    public readonly code:
+      | 'EXECUTION_NOT_AUTHORIZED'
+      | 'PRODUCTION_EXECUTION_BLOCKED'
+      | 'NON_TEST_ENVIRONMENT_BLOCKED'
+      | 'ISOLATED_TEST_DB_REQUIRED'
+      | 'UNSUPPORTED_SOURCE',
     message: string,
   ) {
     super(message);
@@ -58,6 +68,77 @@ export const DEFAULT_ADAPTERS: Record<
   'partner_applications.auditHistory': partnerApplicationSourceAdapter,
 };
 
+async function verifyIsolatedTestDatabase(): Promise<void> {
+  const configuredUri =
+    process.env.MONGODB_TEST_URI ||
+    process.env.TEST_MONGODB_URI ||
+    process.env.MONGODB_URI ||
+    '';
+
+  if (configuredUri.trim().length > 0) {
+    let parsed;
+    try {
+      parsed = parseMongoUri(configuredUri);
+    } catch {
+      throw new MigrationSafetyError(
+        'ISOLATED_TEST_DB_REQUIRED',
+        'Stage B migration rejected: malformed database URI configuration',
+      );
+    }
+    if (parsed.isRemote) {
+      throw new MigrationSafetyError(
+        'ISOLATED_TEST_DB_REQUIRED',
+        'Stage B migration rejected: remote database connections are strictly prohibited',
+      );
+    }
+    if (parsed.dbName && parsed.dbName !== REQUIRED_STAGE_B_TEST_DB) {
+      throw new MigrationSafetyError(
+        'ISOLATED_TEST_DB_REQUIRED',
+        `Stage B migration rejected: configured database must be "${REQUIRED_STAGE_B_TEST_DB}"`,
+      );
+    }
+  }
+
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+    throw new MigrationSafetyError(
+      'ISOLATED_TEST_DB_REQUIRED',
+      'Stage B migration rejected: active connection to isolated local test replica set is required',
+    );
+  }
+
+  const dbName = mongoose.connection.db.databaseName;
+  if (dbName !== REQUIRED_STAGE_B_TEST_DB) {
+    throw new MigrationSafetyError(
+      'ISOLATED_TEST_DB_REQUIRED',
+      `Stage B migration rejected: connected database "${dbName}" is not "${REQUIRED_STAGE_B_TEST_DB}"`,
+    );
+  }
+
+  const host = (mongoose.connection.host || '').trim().toLowerCase();
+  if (!LOCAL_LOOPBACK_HOSTS.has(host)) {
+    throw new MigrationSafetyError(
+      'ISOLATED_TEST_DB_REQUIRED',
+      'Stage B migration rejected: database host must be local loopback',
+    );
+  }
+
+  try {
+    const helloRes = await mongoose.connection.db.admin().command({ hello: 1 });
+    if (!helloRes || typeof helloRes.setName !== 'string' || helloRes.setName.trim().length === 0) {
+      throw new MigrationSafetyError(
+        'ISOLATED_TEST_DB_REQUIRED',
+        'Stage B migration rejected: connected local MongoDB instance must be a replica set',
+      );
+    }
+  } catch (err) {
+    if (err instanceof MigrationSafetyError) throw err;
+    throw new MigrationSafetyError(
+      'ISOLATED_TEST_DB_REQUIRED',
+      'Stage B migration rejected: unable to verify local MongoDB replica-set topology',
+    );
+  }
+}
+
 export class HistoricalAuditMigrationEngine {
   constructor(
     private readonly adapters: Partial<
@@ -68,6 +149,20 @@ export class HistoricalAuditMigrationEngine {
   public async runSourceMigration(
     options: IMigrationExecutionOptions,
   ): Promise<IMigrationRunResult> {
+    if (process.env.NODE_ENV === 'production') {
+      throw new MigrationSafetyError(
+        'PRODUCTION_EXECUTION_BLOCKED',
+        'Stage B historical migration does not permit production execution; production authorization belongs to AUD-4D',
+      );
+    }
+
+    if (process.env.NODE_ENV !== 'test') {
+      throw new MigrationSafetyError(
+        'NON_TEST_ENVIRONMENT_BLOCKED',
+        `Stage B historical migration is restricted to NODE_ENV="test" (received "${process.env.NODE_ENV ?? 'unset'}")`,
+      );
+    }
+
     // Operational safety: default to non-executing unless explicitly authorized
     if (!options.execute || options.confirmExecution !== 'AUTHORIZED_HISTORICAL_MIGRATION') {
       throw new MigrationSafetyError(
@@ -76,12 +171,7 @@ export class HistoricalAuditMigrationEngine {
       );
     }
 
-    if (process.env.NODE_ENV === 'production' && !options.allowProduction) {
-      throw new MigrationSafetyError(
-        'PRODUCTION_EXECUTION_BLOCKED',
-        'Historical migration is blocked in production environments without explicit allowProduction=true',
-      );
-    }
+    await verifyIsolatedTestDatabase();
 
     const adapter = this.adapters[options.sourceCollection];
     if (!adapter) {
@@ -104,6 +194,7 @@ export class HistoricalAuditMigrationEngine {
     });
 
     const checkpointId = checkpoint._id.toString();
+    let lastLeaseRenewalAt = Date.now();
     let cursor: SourceCursor = {
       timestamp: checkpoint.cursorTimestamp ?? null,
       id: checkpoint.cursorId ?? null,
@@ -122,6 +213,16 @@ export class HistoricalAuditMigrationEngine {
           batchSize,
           options.cutoffTimestamp,
         );
+
+        // Synchronous lease renewal if fetchBatch took >= half the lease duration
+        if (Date.now() - lastLeaseRenewalAt >= Math.floor(leaseDurationMs / 2)) {
+          await migrationCheckpointService.renewLease(
+            checkpointId,
+            leaseOwnerId,
+            leaseDurationMs,
+          );
+          lastLeaseRenewalAt = Date.now();
+        }
 
         if (items.length === 0) {
           await migrationCheckpointService.finalizeCheckpoint(
@@ -228,6 +329,7 @@ export class HistoricalAuditMigrationEngine {
         });
 
         cursor = nextCursor;
+        lastLeaseRenewalAt = Date.now();
         processedCount += batchProcessed;
         migratedCount += batchMigrated;
         quarantinedCount += batchQuarantined;
@@ -235,36 +337,55 @@ export class HistoricalAuditMigrationEngine {
       }
     } catch (err: unknown) {
       if (err instanceof ProvenanceAnomalyHaltError) {
-        await withTransaction(async (session) => {
-          await AuditMigrationQuarantineModel.updateOne(
-            {
-              sourceCollection: err.sourceCollection,
-              sourceId: err.sourceId,
-              reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
-            },
-            {
-              $setOnInsert: {
+        try {
+          await withTransaction(async (session) => {
+            await AuditMigrationQuarantineModel.updateOne(
+              {
                 sourceCollection: err.sourceCollection,
                 sourceId: err.sourceId,
                 reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
-                failureCategory: 'PROVENANCE_MISMATCH',
-                runId: options.runId,
-                detectedAt: new Date(),
-                diagnostics: {
-                  diffFields: err.diffFields.join(',').slice(0, 200),
+              },
+              {
+                $setOnInsert: {
+                  sourceCollection: err.sourceCollection,
+                  sourceId: err.sourceId,
+                  reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
+                  failureCategory: 'PROVENANCE_MISMATCH',
+                  runId: options.runId,
+                  detectedAt: new Date(),
+                  diagnostics: {
+                    diffFields: err.diffFields.join(',').slice(0, 200),
+                  },
                 },
               },
-            },
-            { upsert: true, session },
-          );
-          await migrationCheckpointService.finalizeCheckpoint(
-            checkpointId,
-            leaseOwnerId,
-            'HALTED_ANOMALY',
-            err.message,
-            session,
-          );
-        });
+              { upsert: true, session },
+            );
+            await migrationCheckpointService.finalizeCheckpoint(
+              checkpointId,
+              leaseOwnerId,
+              'HALTED_ANOMALY',
+              err.message,
+              session,
+              { quarantined: 1, anomaly: 1 },
+            );
+          });
+        } catch (recoveryErr: unknown) {
+          const recoveryMessage =
+            recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr);
+          return {
+            runId: options.runId,
+            sourceCollection: options.sourceCollection,
+            status: 'ANOMALY_RECOVERY_FAILED',
+            processedCount,
+            migratedCount,
+            quarantinedCount,
+            skippedDuplicateCount,
+            anomalyCount,
+            finalCursor: cursor,
+            haltedReason: err.message,
+            recoveryError: recoveryMessage,
+          };
+        }
 
         anomalyCount += 1;
         quarantinedCount += 1;

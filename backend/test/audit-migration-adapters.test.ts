@@ -11,6 +11,7 @@ import {
   HistoricalAuditMigrationEngine,
   MigrationSafetyError,
 } from '../src/services/audit/migration/index.js';
+import { AuditMigrationQuarantineModel } from '../src/models/audit-migration-quarantine.model.js';
 
 describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', () => {
   const staffId = new Types.ObjectId();
@@ -391,5 +392,115 @@ describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', 
         execute: false,
       }),
     ).rejects.toThrow(MigrationSafetyError);
+  });
+
+  it('10. HistoricalAuditMigrationEngine fails closed for production, staging, unset, development, remote DB, and unexpected DB name', async () => {
+    const engine = new HistoricalAuditMigrationEngine();
+    const origNodeEnv = process.env.NODE_ENV;
+    const origTestUri = process.env.MONGODB_TEST_URI;
+    const origUri = process.env.MONGODB_URI;
+
+    try {
+      const baseOpts = {
+        runId: 'run-safety-check',
+        sourceCollection: 'partner_audit_logs' as const,
+        cutoffTimestamp: new Date(),
+        execute: true,
+        confirmExecution: 'AUTHORIZED_HISTORICAL_MIGRATION' as const,
+      };
+
+      for (const envVal of ['production', 'staging', 'development', undefined]) {
+        if (envVal === undefined) {
+          delete process.env.NODE_ENV;
+        } else {
+          process.env.NODE_ENV = envVal;
+        }
+        await expect(engine.runSourceMigration(baseOpts)).rejects.toThrow(MigrationSafetyError);
+      }
+
+      process.env.NODE_ENV = 'test';
+      process.env.MONGODB_TEST_URI = 'mongodb://remote-db.example.com:27017/thehomez_test';
+      await expect(engine.runSourceMigration(baseOpts)).rejects.toMatchObject({
+        code: 'ISOLATED_TEST_DB_REQUIRED',
+      });
+
+      process.env.MONGODB_TEST_URI = 'mongodb://127.0.0.1:27017/thehomez';
+      await expect(engine.runSourceMigration(baseOpts)).rejects.toMatchObject({
+        code: 'ISOLATED_TEST_DB_REQUIRED',
+      });
+    } finally {
+      if (origNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = origNodeEnv;
+      if (origTestUri === undefined) delete process.env.MONGODB_TEST_URI;
+      else process.env.MONGODB_TEST_URI = origTestUri;
+      if (origUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = origUri;
+    }
+  });
+
+  it('11. PriceHistorySourceAdapter quarantines invalid tiers and omits undefined MRP/B2B null->null changes', () => {
+    const [invalidTierOutcome] = priceHistorySourceAdapter.mapItem({
+      _id: new Types.ObjectId(),
+      pricingId,
+      action: 'UPDATED',
+      previousB2cPricePaise: 10000,
+      newB2cPricePaise: 11000,
+      previousTiers: [{ minQuantity: '', pricePaise: -5 }],
+      newTiers: [],
+      changeReason: 'Invalid tier test',
+      changedBy: staffId,
+      createdAt: exactTs,
+    } as any);
+    expect(invalidTierOutcome!.status).toBe('QUARANTINE');
+    if (invalidTierOutcome!.status === 'QUARANTINE') {
+      expect(invalidTierOutcome.reasonCode).toBe('UNSUPPORTED_OR_SENSITIVE_STATE');
+    }
+
+    const [cleanOutcome] = priceHistorySourceAdapter.mapItem({
+      _id: new Types.ObjectId(),
+      pricingId,
+      action: 'CREATED',
+      previousB2cPricePaise: null,
+      newB2cPricePaise: 10000,
+      previousTiers: [],
+      newTiers: [],
+      changeReason: 'Initial price',
+      changedBy: staffId,
+      createdAt: exactTs,
+    } as any);
+    expect(cleanOutcome!.status).toBe('MAPPED');
+    if (cleanOutcome!.status === 'MAPPED') {
+      expect(cleanOutcome.event.changes).toEqual([
+        { field: 'b2cPricePaise', oldValue: null, newValue: 10000 },
+      ]);
+    }
+  });
+
+  it('12. AuditMigrationQuarantineModel schema rejects nested objects, oversized strings, and sensitive keys in diagnostics', async () => {
+    const base = {
+      sourceCollection: 'partner_audit_logs',
+      sourceId: new Types.ObjectId().toHexString(),
+      reasonCode: 'UNSUPPORTED_OR_SENSITIVE_STATE',
+      failureCategory: 'STATE_PROJECTION_FAILED',
+      runId: 'run-schema-val',
+    };
+
+    const nestedDoc = new AuditMigrationQuarantineModel({
+      ...base,
+      diagnostics: { nested: { secret: '123' } },
+    });
+    await expect(nestedDoc.validate()).rejects.toThrow();
+
+    const sensitiveKeyDoc = new AuditMigrationQuarantineModel({
+      ...base,
+      diagnostics: { staffPhone: '+919876543210' },
+    });
+    await expect(sensitiveKeyDoc.validate()).rejects.toThrow();
+
+    const oversizedDoc = new AuditMigrationQuarantineModel({
+      ...base,
+      diagnostics: { reason: 'x'.repeat(501) },
+    });
+    await expect(oversizedDoc.validate()).rejects.toThrow();
   });
 });

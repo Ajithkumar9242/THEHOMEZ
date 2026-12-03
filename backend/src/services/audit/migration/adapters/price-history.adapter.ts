@@ -10,7 +10,7 @@ import type {
   SourceCursor,
 } from '../types.js';
 import {
-  buildCompoundCursorFilter,
+  fetchCreatedAtBatch,
   makeQuarantine,
   toObjectIdHex,
   toValidDate,
@@ -22,14 +22,28 @@ const PRICE_ACTION_MAP: Record<string, AuditAction> = {
   DEACTIVATED: 'PRICING_DEACTIVATED',
 };
 
-function sanitizeTiers(raw: unknown): AuditStructuredTier[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((t) => t && typeof t === 'object')
-    .map((t) => ({
-      minQuantity: (t as any).minQuantity,
-      pricePaise: Number((t as any).pricePaise),
-    }));
+function sanitizeTiers(raw: unknown): { ok: true; tiers: AuditStructuredTier[] } | { ok: false } {
+  if (raw === null || raw === undefined) return { ok: true, tiers: [] };
+  if (!Array.isArray(raw) || raw.length > 50) return { ok: false };
+  const tiers: AuditStructuredTier[] = [];
+  for (const t of raw) {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) {
+      return { ok: false };
+    }
+    const minQuantity = (t as Record<string, unknown>).minQuantity;
+    const pricePaise = (t as Record<string, unknown>).pricePaise;
+    const validMinQty =
+      (typeof minQuantity === 'string' && minQuantity.trim().length > 0 && minQuantity.trim().length <= 64) ||
+      (typeof minQuantity === 'number' && Number.isFinite(minQuantity) && minQuantity > 0);
+    if (!validMinQty || typeof pricePaise !== 'number' || !Number.isFinite(pricePaise) || pricePaise < 0) {
+      return { ok: false };
+    }
+    tiers.push({
+      minQuantity: typeof minQuantity === 'string' ? minQuantity.trim() : minQuantity,
+      pricePaise,
+    });
+  }
+  return { ok: true, tiers };
 }
 
 export class PriceHistorySourceAdapter
@@ -42,21 +56,12 @@ export class PriceHistorySourceAdapter
     batchSize: number,
     cutoffTimestamp: Date,
   ): Promise<AdapterBatchFetchResult<IPriceHistoryDocument>> {
-    const filter = buildCompoundCursorFilter(cursor, cutoffTimestamp);
-    const items = await PriceHistoryModel.find(filter)
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(batchSize)
-      .lean<IPriceHistoryDocument[]>();
-
-    const last = items[items.length - 1];
-    const nextCursor: SourceCursor = last
-      ? {
-          timestamp: toValidDate(last.createdAt) ?? cursor.timestamp,
-          id: toObjectIdHex(last._id) ?? cursor.id,
-        }
-      : cursor;
-
-    return { items, nextCursor };
+    return fetchCreatedAtBatch<IPriceHistoryDocument>(
+      PriceHistoryModel,
+      cursor,
+      batchSize,
+      cutoffTimestamp,
+    );
   }
 
   public mapItem(doc: IPriceHistoryDocument): AdapterItemOutcome[] {
@@ -108,6 +113,20 @@ export class PriceHistorySourceAdapter
       ];
     }
 
+    const prevTiersRes = sanitizeTiers(doc.previousTiers);
+    const nextTiersRes = sanitizeTiers(doc.newTiers);
+    if (!prevTiersRes.ok || !nextTiersRes.ok) {
+      return [
+        makeQuarantine(
+          this.sourceCollection,
+          sourceId,
+          'UNSUPPORTED_OR_SENSITIVE_STATE',
+          'INVALID_PRICING_TIERS',
+          { action: doc.action },
+        ),
+      ];
+    }
+
     const changes: AuditFieldChange[] = [
       {
         field: 'b2cPricePaise',
@@ -116,7 +135,7 @@ export class PriceHistorySourceAdapter
       },
     ];
 
-    if (doc.previousB2cMrpPaise !== null || doc.newB2cMrpPaise !== null) {
+    if (doc.previousB2cMrpPaise != null || doc.newB2cMrpPaise != null) {
       changes.push({
         field: 'b2cMrpPaise',
         oldValue: doc.previousB2cMrpPaise ?? null,
@@ -124,7 +143,7 @@ export class PriceHistorySourceAdapter
       });
     }
 
-    if (doc.previousB2bPricePaise !== null || doc.newB2bPricePaise !== null) {
+    if (doc.previousB2bPricePaise != null || doc.newB2bPricePaise != null) {
       changes.push({
         field: 'b2bPricePaise',
         oldValue: doc.previousB2bPricePaise ?? null,
@@ -132,13 +151,11 @@ export class PriceHistorySourceAdapter
       });
     }
 
-    const prevTiers = sanitizeTiers(doc.previousTiers);
-    const nextTiers = sanitizeTiers(doc.newTiers);
-    if (prevTiers.length > 0 || nextTiers.length > 0) {
+    if (prevTiersRes.tiers.length > 0 || nextTiersRes.tiers.length > 0) {
       changes.push({
         field: 'tiers',
-        oldValue: prevTiers,
-        newValue: nextTiers,
+        oldValue: prevTiersRes.tiers,
+        newValue: nextTiersRes.tiers,
       });
     }
 

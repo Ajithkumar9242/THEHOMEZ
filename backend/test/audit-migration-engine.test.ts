@@ -9,6 +9,7 @@ import { PartnerApplicationModel } from '../src/models/partner-application.model
 import {
   HistoricalAuditMigrationEngine,
   MigrationCheckpointService,
+  migrationCheckpointService,
   CheckpointError,
   partnerAuditSourceAdapter,
   partnerApplicationSourceAdapter,
@@ -315,5 +316,450 @@ describe('AUD-4C Stage B: Historical Audit Migration Engine Replica-Set Tests', 
     expect(res.migratedCount).toBe(2);
     expect(res.quarantinedCount).toBe(1);
     expect(cp!.cursorId).toBe(appDoc._id.toHexString());
+  });
+
+  it('4. Final checkpoint lease fencing & expired takeover DUPLICATE_RUN_ID protection', async () => {
+    const svc = new MigrationCheckpointService();
+    const cutoff = new Date();
+
+    const cpA = await svc.acquireLease({
+      runId: `run-fin-${runSeed}-A`,
+      sourceCollection: 'order_audit_logs',
+      cutoffTimestamp: cutoff,
+      leaseOwnerId: 'worker-fin-A',
+      leaseDurationMs: 5000,
+    });
+    createdCheckpointIds.push(cpA._id);
+
+    // Different owner cannot finalize
+    await expect(
+      svc.finalizeCheckpoint(cpA._id.toString(), 'worker-OTHER', 'COMPLETED'),
+    ).rejects.toMatchObject({ code: 'LEASE_FENCING_LOST' });
+
+    // Expired owner cannot finalize
+    await AuditMigrationCheckpointModel.updateOne(
+      { _id: cpA._id },
+      { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } },
+    );
+    await expect(
+      svc.finalizeCheckpoint(cpA._id.toString(), 'worker-fin-A', 'COMPLETED'),
+    ).rejects.toMatchObject({ code: 'LEASE_FENCING_LOST' });
+
+    // Stale anomaly handler cannot finalize a newer owner's checkpoint
+    const cpB = await svc.acquireLease({
+      runId: `run-fin-${runSeed}-B`,
+      sourceCollection: 'order_audit_logs',
+      cutoffTimestamp: cutoff,
+      leaseOwnerId: 'worker-fin-B',
+      leaseDurationMs: 5000,
+    });
+    await expect(
+      svc.finalizeCheckpoint(cpB._id.toString(), 'worker-fin-A', 'HALTED_ANOMALY', 'stale anomaly'),
+    ).rejects.toMatchObject({ code: 'LEASE_FENCING_LOST' });
+
+    // Current valid owner can finalize
+    await svc.finalizeCheckpoint(cpB._id.toString(), 'worker-fin-B', 'COMPLETED', null);
+    const finalized = await AuditMigrationCheckpointModel.findById(cpB._id).lean();
+    expect(finalized!.status).toBe('COMPLETED');
+
+    // Expired takeover with duplicate runId throws DUPLICATE_RUN_ID without corrupting checkpoint
+    const cpC = await svc.acquireLease({
+      runId: `run-fin-${runSeed}-C`,
+      sourceCollection: 'order_audit_logs',
+      cutoffTimestamp: cutoff,
+      leaseOwnerId: 'worker-fin-C',
+      leaseDurationMs: 5000,
+    });
+    createdCheckpointIds.push(cpC._id);
+    await AuditMigrationCheckpointModel.updateOne(
+      { _id: cpC._id },
+      { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } },
+    );
+    await expect(
+      svc.acquireLease({
+        runId: `run-fin-${runSeed}-B`, // Already used on cpB
+        sourceCollection: 'order_audit_logs',
+        cutoffTimestamp: cutoff,
+        leaseOwnerId: 'worker-fin-D',
+      }),
+    ).rejects.toMatchObject({ code: 'DUPLICATE_RUN_ID' });
+
+    // Cleanup lease on cpC
+    const cpD = await svc.acquireLease({
+      runId: `run-fin-${runSeed}-D`,
+      sourceCollection: 'order_audit_logs',
+      cutoffTimestamp: cutoff,
+      leaseOwnerId: 'worker-fin-D',
+      leaseDurationMs: 5000,
+    });
+    await svc.finalizeCheckpoint(cpD._id.toString(), 'worker-fin-D', 'COMPLETED', null);
+  });
+
+  it('5. Invalid timestamps (missing, null, invalid string) and cutoff boundaries in real MongoDB fetchBatch', async () => {
+    const staffId = new Types.ObjectId();
+    const partnerId = new Types.ObjectId();
+    const cutoff = new Date('2025-03-01T12:00:00.000Z');
+    const beforeCutoff = new Date('2025-03-01T11:59:59.000Z');
+    const afterCutoff = new Date('2025-03-01T12:00:01.000Z');
+
+    const idMissing = new Types.ObjectId();
+    const idNull = new Types.ObjectId();
+    const idString = new Types.ObjectId();
+    const idBefore = new Types.ObjectId();
+    const idEqual = new Types.ObjectId();
+    const idAfter = new Types.ObjectId();
+
+    await PartnerAuditLogModel.collection.insertMany([
+      {
+        _id: idMissing,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Missing createdAt ${runSeed}`,
+      },
+      {
+        _id: idNull,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Null createdAt ${runSeed}`,
+        createdAt: null,
+      },
+      {
+        _id: idString,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `String createdAt ${runSeed}`,
+        createdAt: 'not-a-valid-date',
+      },
+      {
+        _id: idBefore,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Before cutoff ${runSeed}`,
+        createdAt: beforeCutoff,
+      },
+      {
+        _id: idEqual,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Equal cutoff ${runSeed}`,
+        createdAt: cutoff,
+      },
+      {
+        _id: idAfter,
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `After cutoff ${runSeed}`,
+        createdAt: afterCutoff,
+      },
+    ]);
+
+    const fetchedIds: string[] = [];
+    let cursor: { timestamp: Date | null; id: string | null } = { timestamp: null, id: null };
+    for (let i = 0; i < 20; i++) {
+      const batch = await partnerAuditSourceAdapter.fetchBatch(cursor, 100, cutoff);
+      if (batch.items.length === 0) break;
+      for (const item of batch.items) {
+        fetchedIds.push(item._id.toHexString());
+      }
+      cursor = batch.nextCursor;
+    }
+
+    expect(fetchedIds).toContain(idMissing.toHexString());
+    expect(fetchedIds).toContain(idNull.toHexString());
+    expect(fetchedIds).toContain(idString.toHexString());
+    expect(fetchedIds).toContain(idBefore.toHexString());
+    expect(fetchedIds).toContain(idEqual.toHexString());
+    expect(fetchedIds).not.toContain(idAfter.toHexString());
+
+    // Embedded PartnerApplication with missing timestamp is also surfaced by fetchBatch
+    const appMissingTsId = new Types.ObjectId();
+    const subMissingTsId = new Types.ObjectId();
+    await PartnerApplicationModel.collection.insertOne({
+      _id: appMissingTsId,
+      businessName: `Missing TS App ${runSeed}`,
+      phone: `+9196${Math.floor(10000000 + Math.random() * 89999999)}`,
+      initialUser: {
+        contactName: 'Owner',
+        phone: `+9195${Math.floor(10000000 + Math.random() * 89999999)}`,
+      },
+      status: 'SUBMITTED',
+      auditHistory: [
+        {
+          _id: subMissingTsId,
+          action: 'APPLICATION_SUBMITTED',
+          performedBy: staffId,
+          newStatus: 'SUBMITTED',
+        },
+      ],
+    });
+    createdAppIds.push(appMissingTsId);
+
+    const appBatch = await partnerApplicationSourceAdapter.fetchBatch(
+      { timestamp: null, id: new Types.ObjectId(appMissingTsId.getTimestamp().getTime() / 1000 - 1 > 0 ? Buffer.concat([Buffer.alloc(4), Buffer.alloc(8)]).toString('hex') : '000000000000000000000000') },
+      100,
+      cutoff,
+    ).catch(() => partnerApplicationSourceAdapter.fetchBatch({ timestamp: null, id: null }, 500, cutoff));
+    const foundApp = appBatch.items.find((a) => a._id.toString() === appMissingTsId.toHexString());
+    expect(foundApp).toBeTruthy();
+    const appOutcomes = partnerApplicationSourceAdapter.mapItem(foundApp!, cutoff);
+    expect(appOutcomes[0]!.status).toBe('QUARANTINE');
+    if (appOutcomes[0]!.status === 'QUARANTINE') {
+      expect(appOutcomes[0].reasonCode).toBe('INVALID_TIMESTAMP');
+    }
+  });
+
+  it('6. Durable anomaly recovery: failure returns ANOMALY_RECOVERY_FAILED, retry persists HALTED_ANOMALY & counters', async () => {
+    const staffId = new Types.ObjectId();
+    const partnerId = new Types.ObjectId();
+    const t1 = new Date('2025-04-01T00:00:00.100Z');
+    const t2 = new Date('2025-04-01T00:00:00.200Z');
+
+    const [doc1, doc2] = await PartnerAuditLogModel.create([
+      {
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Recovery test doc1 ${runSeed}`,
+        createdAt: t1,
+      },
+      {
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'ACTIVE' },
+        newState: { status: 'SUSPENDED' },
+        reason: `Recovery test doc2 ${runSeed}`,
+        createdAt: t2,
+      },
+    ]);
+    createdPartnerAuditIds.push(doc1!._id, doc2!._id);
+
+    // Pre-seed doc2 with mismatching timestamp
+    await AuditLogModel.create({
+      timestamp: new Date(t2.getTime() + 50),
+      action: 'PARTNER_STATUS_CHANGED',
+      actor: { id: staffId.toHexString(), type: 'STAFF', email: null },
+      target: { entityType: 'PARTNER', entityId: partnerId.toHexString() },
+      changes: [{ field: 'status', oldValue: 'ACTIVE', newValue: 'SUSPENDED' }],
+      source: { collection: 'partner_audit_logs', id: doc2!._id.toHexString() },
+    });
+
+    const adapter = {
+      sourceCollection: 'partner_audit_logs' as const,
+      async fetchBatch(cursor: any, batchSize: number) {
+        const all = [doc1!, doc2!].filter((d) => !cursor.id || d._id.toHexString() > cursor.id);
+        const slice = all.slice(0, batchSize);
+        const last = slice[slice.length - 1];
+        return {
+          items: slice,
+          nextCursor: last ? { timestamp: last.createdAt, id: last._id.toHexString() } : cursor,
+        };
+      },
+      mapItem: (d: any) => partnerAuditSourceAdapter.mapItem(d),
+    };
+
+    const origFinalize = migrationCheckpointService.finalizeCheckpoint.bind(migrationCheckpointService);
+    const spy = vi
+      .spyOn(migrationCheckpointService, 'finalizeCheckpoint')
+      .mockImplementationOnce(async () => {
+        throw new Error('Simulated recovery transaction failure');
+      });
+
+    const engine = new HistoricalAuditMigrationEngine({ partner_audit_logs: adapter });
+    const runId1 = `run-rec-${runSeed}-1`;
+    const failRes = await engine.runSourceMigration({
+      runId: runId1,
+      sourceCollection: 'partner_audit_logs',
+      cutoffTimestamp: new Date('2025-04-02T00:00:00.000Z'),
+      batchSize: 1,
+      leaseDurationMs: 200,
+      leaseOwnerId: 'worker-rec-1',
+      execute: true,
+      confirmExecution: 'AUTHORIZED_HISTORICAL_MIGRATION',
+    });
+
+    expect(failRes.status).toBe('ANOMALY_RECOVERY_FAILED');
+    expect(failRes.recoveryError).toContain('Simulated recovery transaction failure');
+    expect(failRes.finalCursor.id).toBe(doc1!._id.toHexString());
+    expect(failRes.anomalyCount).toBe(0);
+
+    const cpAfterFail = await AuditMigrationCheckpointModel.findOne({ runId: runId1 }).lean();
+    if (cpAfterFail) createdCheckpointIds.push(cpAfterFail._id);
+    expect(cpAfterFail!.status).toBe('RUNNING');
+    expect(cpAfterFail!.cursorId).toBe(doc1!._id.toHexString());
+
+    // Wait for short lease to expire, then retry with a second worker
+    spy.mockImplementation(origFinalize);
+    await new Promise((r) => setTimeout(r, 250));
+
+    const runId2 = `run-rec-${runSeed}-2`;
+    const retryRes = await engine.runSourceMigration({
+      runId: runId2,
+      sourceCollection: 'partner_audit_logs',
+      cutoffTimestamp: new Date('2025-04-02T00:00:00.000Z'),
+      batchSize: 1,
+      leaseOwnerId: 'worker-rec-2',
+      execute: true,
+      confirmExecution: 'AUTHORIZED_HISTORICAL_MIGRATION',
+    });
+
+    expect(retryRes.status).toBe('HALTED_ANOMALY');
+    expect(retryRes.anomalyCount).toBe(1);
+    expect(retryRes.quarantinedCount).toBe(1);
+    expect(retryRes.finalCursor.id).toBe(doc1!._id.toHexString());
+
+    const cpAfterRetry = await AuditMigrationCheckpointModel.findOne({ runId: runId2 }).lean();
+    if (cpAfterRetry) createdCheckpointIds.push(cpAfterRetry._id);
+    expect(cpAfterRetry!.status).toBe('HALTED_ANOMALY');
+    expect(cpAfterRetry!.anomalyCount).toBe(1);
+    expect(cpAfterRetry!.quarantinedCount).toBe(1);
+
+    const qCount = await AuditMigrationQuarantineModel.countDocuments({
+      sourceCollection: 'partner_audit_logs',
+      sourceId: doc2!._id.toHexString(),
+      reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
+    });
+    expect(qCount).toBe(1);
+    const qDoc = await AuditMigrationQuarantineModel.findOne({
+      sourceCollection: 'partner_audit_logs',
+      sourceId: doc2!._id.toHexString(),
+      reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
+    }).lean();
+    if (qDoc) createdQuarantineIds.push(qDoc._id);
+  });
+
+  it('7. Synchronous lease renewal during long fetchBatch and stale worker fencing abort', async () => {
+    const staffId = new Types.ObjectId();
+    const partnerId = new Types.ObjectId();
+    const t1 = new Date('2025-05-01T00:00:00.100Z');
+
+    const [doc] = await PartnerAuditLogModel.create([
+      {
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'PENDING_VERIFICATION' },
+        newState: { status: 'ACTIVE' },
+        reason: `Lease renewal test ${runSeed}`,
+        createdAt: t1,
+      },
+    ]);
+    createdPartnerAuditIds.push(doc!._id);
+
+    // 1. Healthy worker with slow fetchBatch (> leaseDurationMs / 2) renews synchronously and completes
+    const slowAdapter = {
+      sourceCollection: 'partner_audit_logs' as const,
+      async fetchBatch(cursor: any) {
+        await new Promise((r) => setTimeout(r, 120));
+        if (cursor.id) return { items: [], nextCursor: cursor };
+        return {
+          items: [doc!],
+          nextCursor: { timestamp: doc!.createdAt, id: doc!._id.toHexString() },
+        };
+      },
+      mapItem: (d: any) => partnerAuditSourceAdapter.mapItem(d),
+    };
+
+    const renewSpy = vi.spyOn(migrationCheckpointService, 'renewLease');
+    const engine = new HistoricalAuditMigrationEngine({ partner_audit_logs: slowAdapter });
+    const runIdRenew = `run-renew-${runSeed}-1`;
+    const res = await engine.runSourceMigration({
+      runId: runIdRenew,
+      sourceCollection: 'partner_audit_logs',
+      cutoffTimestamp: new Date('2025-05-02T00:00:00.000Z'),
+      leaseDurationMs: 200,
+      leaseOwnerId: 'worker-renew-1',
+      execute: true,
+      confirmExecution: 'AUTHORIZED_HISTORICAL_MIGRATION',
+    });
+    const cpRenew = await AuditMigrationCheckpointModel.findOne({ runId: runIdRenew }).lean();
+    if (cpRenew) createdCheckpointIds.push(cpRenew._id);
+
+    expect(res.status).toBe('COMPLETED');
+    expect(renewSpy).toHaveBeenCalled();
+
+    // 2. Stale worker loses lease during slow fetchBatch -> renewLease throws LEASE_FENCING_LOST and aborts without writing
+    const [docStale] = await PartnerAuditLogModel.create([
+      {
+        partnerId,
+        staffUserId: staffId,
+        action: 'PARTNER_STATUS_CHANGED',
+        previousState: { status: 'ACTIVE' },
+        newState: { status: 'SUSPENDED' },
+        reason: `Stale worker test ${runSeed}`,
+        createdAt: new Date(t1.getTime() + 100),
+      },
+    ]);
+    createdPartnerAuditIds.push(docStale!._id);
+
+    const hijackAdapter = {
+      sourceCollection: 'partner_audit_logs' as const,
+      async fetchBatch() {
+        await new Promise((r) => setTimeout(r, 220));
+        // Simulate another worker taking over the expired lease
+        await migrationCheckpointService.acquireLease({
+          runId: `run-hijack-${runSeed}`,
+          sourceCollection: 'partner_audit_logs',
+          cutoffTimestamp: new Date('2025-05-02T00:00:00.000Z'),
+          leaseOwnerId: 'worker-hijacker',
+          leaseDurationMs: 5000,
+        });
+        return {
+          items: [docStale!],
+          nextCursor: { timestamp: docStale!.createdAt, id: docStale!._id.toHexString() },
+        };
+      },
+      mapItem: (d: any) => partnerAuditSourceAdapter.mapItem(d),
+    };
+
+    const staleEngine = new HistoricalAuditMigrationEngine({ partner_audit_logs: hijackAdapter });
+    await expect(
+      staleEngine.runSourceMigration({
+        runId: `run-stale-${runSeed}`,
+        sourceCollection: 'partner_audit_logs',
+        cutoffTimestamp: new Date('2025-05-02T00:00:00.000Z'),
+        leaseDurationMs: 150,
+        leaseOwnerId: 'worker-stale',
+        execute: true,
+        confirmExecution: 'AUTHORIZED_HISTORICAL_MIGRATION',
+      }),
+    ).rejects.toMatchObject({ code: 'LEASE_FENCING_LOST' });
+
+    const cpHijack = await AuditMigrationCheckpointModel.findOne({ runId: `run-hijack-${runSeed}` }).lean();
+    if (cpHijack) {
+      createdCheckpointIds.push(cpHijack._id);
+      await migrationCheckpointService.finalizeCheckpoint(
+        cpHijack._id.toString(),
+        'worker-hijacker',
+        'COMPLETED',
+        null,
+      );
+    }
+
+    const staleCanonical = await AuditLogModel.findOne({
+      'source.collection': 'partner_audit_logs',
+      'source.id': docStale!._id.toHexString(),
+    }).lean();
+    expect(staleCanonical).toBeNull();
   });
 });

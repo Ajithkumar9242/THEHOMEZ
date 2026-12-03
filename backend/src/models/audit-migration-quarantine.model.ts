@@ -1,6 +1,7 @@
 import mongoose, { Schema, type Document, type Model } from 'mongoose';
 import { type AuditProvenanceSourceCollection, type AuditScalarValue } from '@thehomez/shared-types';
 import { APPROVED_PROVENANCE_COLLECTIONS } from './audit-log.model.js';
+import { isSensitiveField } from '../services/audit/audit-redaction.js';
 
 export const QUARANTINE_REASON_CODES = [
   'ACTOR_IDENTITY_UNRESOLVED',
@@ -25,6 +26,38 @@ export interface IAuditMigrationQuarantineDocument extends Document {
   diagnostics: Record<string, AuditScalarValue>;
   createdAt: Date;
   updatedAt: Date;
+}
+
+const SIGNED_URL_PATTERN = /(https?:\/\/[^\s]+[?&](?:token|signature|Expires|Signature|Key-Pair-Id|sig)=[^&\s]+)/i;
+
+function validateDiagnosticsMap(val: unknown): boolean {
+  if (val === null || val === undefined) return true;
+  const entries = val instanceof Map ? Array.from(val.entries()) : typeof val === 'object' && !Array.isArray(val) ? Object.entries(val) : null;
+  if (!entries) return false;
+  if (entries.length > 20) return false;
+
+  const plain: Record<string, unknown> = {};
+  for (const [k, v] of entries) {
+    if (typeof k !== 'string' || k.length === 0 || k.length > 64 || !/^[a-zA-Z0-9_.-]+$/.test(k)) {
+      return false;
+    }
+    if (isSensitiveField(k)) {
+      return false;
+    }
+    if (v === null || v === undefined || typeof v === 'boolean') {
+      plain[k] = v ?? null;
+    } else if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return false;
+      plain[k] = v;
+    } else if (typeof v === 'string') {
+      if (v.length > 500 || SIGNED_URL_PATTERN.test(v)) return false;
+      plain[k] = v;
+    } else {
+      return false;
+    }
+  }
+
+  return Buffer.byteLength(JSON.stringify(plain), 'utf8') <= 4096;
 }
 
 const auditMigrationQuarantineSchema = new Schema<IAuditMigrationQuarantineDocument>(
@@ -67,6 +100,10 @@ const auditMigrationQuarantineSchema = new Schema<IAuditMigrationQuarantineDocum
       type: Map,
       of: Schema.Types.Mixed,
       default: {},
+      validate: {
+        validator: validateDiagnosticsMap,
+        message: 'diagnostics must be a bounded map of non-sensitive scalar values (max 20 keys, 500 chars/value, 4096 bytes total)',
+      },
     },
   },
   {

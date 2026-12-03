@@ -53,13 +53,12 @@ export interface IMigrationExecutionOptions {
   leaseOwnerId?: string;
   execute: boolean;
   confirmExecution?: 'AUTHORIZED_HISTORICAL_MIGRATION';
-  allowProduction?: boolean;
 }
 
 export interface IMigrationRunResult {
   runId: string;
   sourceCollection: AuditProvenanceSourceCollection;
-  status: 'COMPLETED' | 'HALTED_ANOMALY' | 'FAILED';
+  status: 'COMPLETED' | 'HALTED_ANOMALY' | 'FAILED' | 'ANOMALY_RECOVERY_FAILED';
   processedCount: number;
   migratedCount: number;
   quarantinedCount: number;
@@ -67,4 +66,5 @@ export interface IMigrationRunResult {
   anomalyCount: number;
   finalCursor: SourceCursor;
   haltedReason?: string;
+  recoveryError?: string;
 }

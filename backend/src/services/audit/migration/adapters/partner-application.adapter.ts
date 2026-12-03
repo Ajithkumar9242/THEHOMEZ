@@ -49,7 +49,14 @@ export class PartnerApplicationSourceAdapter
   ): Promise<AdapterBatchFetchResult<IPartnerApplicationDocument>> {
     this.cutoffTimestamp = cutoffTimestamp;
     const filter: Record<string, unknown> = {
-      'auditHistory.timestamp': { $lte: cutoffTimestamp },
+      auditHistory: {
+        $elemMatch: {
+          $or: [
+            { timestamp: { $lte: cutoffTimestamp } },
+            { timestamp: { $not: { $type: 'date' } } },
+          ],
+        },
+      },
     };
     if (cursor.id) {
       filter._id = { $gt: new Types.ObjectId(cursor.id) };
