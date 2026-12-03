@@ -26,3 +26,5 @@ export * from './order.model.js';
 export * from './fulfilment-unit.model.js';
 export * from './order-audit-log.model.js';
 export * from './audit-log.model.js';
+export * from './audit-migration-checkpoint.model.js';
+export * from './audit-migration-quarantine.model.js';

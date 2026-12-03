@@ -1,0 +1,70 @@
+import type { AuditProvenanceSourceCollection, AuditScalarValue } from '@thehomez/shared-types';
+import type { RecordAuditEventInput } from '../audit-log.service.js';
+import type { QuarantineReasonCode } from '../../../models/audit-migration-quarantine.model.js';
+
+export interface SourceCursor {
+  timestamp: Date | null;
+  id: string | null;
+}
+
+export interface QuarantineDirective {
+  status: 'QUARANTINE';
+  sourceCollection: AuditProvenanceSourceCollection;
+  sourceId: string;
+  reasonCode: QuarantineReasonCode;
+  failureCategory: string;
+  diagnostics: Record<string, AuditScalarValue>;
+}
+
+export interface MappedEventDirective {
+  status: 'MAPPED';
+  sourceCollection: AuditProvenanceSourceCollection;
+  sourceId: string;
+  event: RecordAuditEventInput;
+}
+
+export type AdapterItemOutcome = MappedEventDirective | QuarantineDirective;
+
+export interface AdapterBatchFetchResult<TSource> {
+  items: TSource[];
+  nextCursor: SourceCursor;
+}
+
+/**
+ * Contract for every historical audit source adapter.
+ * Each adapter is responsible for deterministic batch fetching and pure mapping/validation.
+ */
+export interface IHistoricalAuditSourceAdapter<TSource = unknown> {
+  readonly sourceCollection: AuditProvenanceSourceCollection;
+  fetchBatch(
+    cursor: SourceCursor,
+    batchSize: number,
+    cutoffTimestamp: Date,
+  ): Promise<AdapterBatchFetchResult<TSource>>;
+  mapItem(item: TSource): AdapterItemOutcome[];
+}
+
+export interface IMigrationExecutionOptions {
+  runId: string;
+  sourceCollection: AuditProvenanceSourceCollection;
+  cutoffTimestamp: Date;
+  batchSize?: number;
+  leaseDurationMs?: number;
+  leaseOwnerId?: string;
+  execute: boolean;
+  confirmExecution?: 'AUTHORIZED_HISTORICAL_MIGRATION';
+  allowProduction?: boolean;
+}
+
+export interface IMigrationRunResult {
+  runId: string;
+  sourceCollection: AuditProvenanceSourceCollection;
+  status: 'COMPLETED' | 'HALTED_ANOMALY' | 'FAILED';
+  processedCount: number;
+  migratedCount: number;
+  quarantinedCount: number;
+  skippedDuplicateCount: number;
+  anomalyCount: number;
+  finalCursor: SourceCursor;
+  haltedReason?: string;
+}

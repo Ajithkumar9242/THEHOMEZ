@@ -11,6 +11,10 @@ import { PartnerAuditLogModel } from '../src/models/partner-audit-log.model.js';
 import { StorageCleanupJobModel, StorageCleanupTriggerReason } from '../src/models/storage-cleanup-job.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { RbacService } from '../src/services/rbac/rbac.service.js';
+import { AuditLogService } from '../src/services/audit/audit-log.service.js';
+import * as transactionModule from '../src/database/transaction.js';
+
+const fakeSession = { id: 'mock-session' } as any;
 import {
   UserType,
   UserStatus,
@@ -350,7 +354,13 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
         upsertedId: null,
       } as any);
 
-      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      vi.spyOn(transactionModule, 'withTransaction').mockImplementation(
+        async (work) => work(fakeSession),
+      );
+      vi.spyOn(AuditLogService, 'recordEvent').mockResolvedValue({} as any);
+      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue(
+        [{ _id: new Types.ObjectId(), createdAt: new Date() }] as any,
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue({} as any);
 
       vi.spyOn(cloudinaryPrivateStorageAdapter, 'uploadPrivateDocument').mockResolvedValue({
@@ -517,7 +527,7 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
         }),
       );
 
-      // Verify MongoDB update was called
+      // Verify MongoDB update was called with session
       expect(updateSpy).toHaveBeenCalledWith(
         { _id: mockPartnerId.toHexString() },
         expect.objectContaining({
@@ -529,14 +539,18 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
             }),
           }),
         }),
+        { session: fakeSession },
       );
 
-      // Verify PartnerAuditLogModel.create was called
+      // Verify PartnerAuditLogModel.create was called with session
       expect(auditSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          action: 'PARTNER_DOCUMENT_UPLOADED',
-          partnerId: mockPartnerId,
-        }),
+        [
+          expect.objectContaining({
+            action: 'PARTNER_DOCUMENT_UPLOADED',
+            partnerId: mockPartnerId,
+          }),
+        ],
+        { session: fakeSession },
       );
     });
 
@@ -602,8 +616,8 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
 
     it('rolls back document and storage if mandatory audit log creation fails (preventing unaudited success)', async () => {
       const deleteStorageSpy = vi.spyOn(cloudinaryPrivateStorageAdapter, 'deletePrivateDocument');
-      const updateSpy = vi.spyOn(PartnerModel, 'updateOne');
       vi.spyOn(PartnerAuditLogModel, 'create').mockRejectedValue(new Error('Audit log persistence failure'));
+      const canonicalSpy = vi.spyOn(AuditLogService, 'recordEvent');
 
       const res = await request(app)
         .post('/api/v1/admin/uploads/document')
@@ -615,39 +629,17 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
       expect(res.status).toBe(500);
       expect(res.body.error.code).toBe('AUDIT_LOG_FAILED');
       expect(deleteStorageSpy).toHaveBeenCalled();
-      // Verifies $pull was executed to remove the un-audited document subdocument
-      expect(updateSpy).toHaveBeenCalledWith(
-        { _id: mockPartnerId.toHexString() },
-        expect.objectContaining({
-          $pull: expect.objectContaining({
-            documents: expect.objectContaining({ _id: expect.any(Types.ObjectId) }),
-          }),
-        }),
-      );
+      expect(transactionModule.withTransaction).toHaveBeenCalledTimes(1);
+      expect(canonicalSpy).not.toHaveBeenCalled();
     });
 
-    it('records durable compensation failure if MongoDB document rollback fails during audit error', async () => {
-      const deleteStorageSpy = vi.spyOn(cloudinaryPrivateStorageAdapter, 'deletePrivateDocument');
+    it('records durable compensation failure if storage deletion fails during audit error', async () => {
+      const deleteStorageSpy = vi
+        .spyOn(cloudinaryPrivateStorageAdapter, 'deletePrivateDocument')
+        .mockRejectedValue(new Error('Storage deletion failed during audit rollback'));
       const compensationSpy = vi.spyOn(storageCleanupService, 'recordCompensationFailure');
       vi.spyOn(PartnerAuditLogModel, 'create').mockRejectedValue(new Error('Audit log persistence failure'));
 
-      // First call for initial $push succeeds; second call for rollback $pull returns modifiedCount: 0
-      vi.spyOn(PartnerModel, 'updateOne')
-        .mockResolvedValueOnce({
-          acknowledged: true,
-          matchedCount: 1,
-          modifiedCount: 1,
-          upsertedCount: 0,
-          upsertedId: null,
-        } as any)
-        .mockResolvedValueOnce({
-          acknowledged: true,
-          matchedCount: 1,
-          modifiedCount: 0, // Rollback failed to remove subdocument
-          upsertedCount: 0,
-          upsertedId: null,
-        } as any);
-
       const res = await request(app)
         .post('/api/v1/admin/uploads/document')
         .set('Authorization', `Bearer ${partnerStaffToken}`)
@@ -658,11 +650,10 @@ describe('Phase 1A: Private KYC Storage Slice Integration Tests', () => {
       expect(res.status).toBe(500);
       expect(res.body.error.code).toBe('AUDIT_LOG_FAILED');
       expect(deleteStorageSpy).toHaveBeenCalled();
-      // Verifies durable compensation record was created due to un-pulled subdocument
       expect(compensationSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           triggerReason: StorageCleanupTriggerReason.UPLOAD_FAILED,
-          error: expect.stringContaining('Audit log rollback failed'),
+          error: expect.stringContaining('Storage deletion failed during audit rollback'),
         }),
       );
     });

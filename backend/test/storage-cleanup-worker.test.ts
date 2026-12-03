@@ -12,11 +12,23 @@ import {
 } from '../src/models/storage-cleanup-job.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { RbacService } from '../src/services/rbac/rbac.service.js';
+import { AuditLogService } from '../src/services/audit/audit-log.service.js';
+import * as transactionModule from '../src/database/transaction.js';
 import {
   UserType,
   UserStatus,
   PermissionCode,
 } from '@thehomez/shared-types';
+
+const fakeSession = { id: 'mock-session' } as any;
+const makeFindByIdQuery = (doc: any) => {
+  const promise = Promise.resolve(doc);
+  return Object.assign(promise, {
+    session: () => promise,
+  }) as any;
+};
+const makeLegacyAuditResult = () =>
+  [{ _id: new Types.ObjectId(), createdAt: new Date() }] as any;
 
 describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
   let app: Application;
@@ -193,6 +205,11 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
         status: user.status,
       }),
     );
+
+    vi.spyOn(transactionModule, 'withTransaction').mockImplementation(
+      async (work) => work(fakeSession),
+    );
+    vi.spyOn(AuditLogService, 'recordEvent').mockResolvedValue({} as any);
   });
 
   // 1. Authorization Gates
@@ -225,11 +242,13 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
     });
 
     it('permits authorized staff with SETTINGS_WRITE', async () => {
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(makeTestJob() as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(makeTestJob()),
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({ status: StorageCleanupStatus.PENDING, attempts: 0 }) as any,
       );
-      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -240,11 +259,13 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
     });
 
     it('permits authorized staff with RBAC_MANAGE', async () => {
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(makeTestJob() as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(makeTestJob()),
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({ status: StorageCleanupStatus.PENDING, attempts: 0 }) as any,
       );
-      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -290,7 +311,7 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
   // 3. State Machine & Worker Safety Gates
   describe('State Machine & Worker Safety Gates', () => {
     it('returns 404 CLEANUP_JOB_NOT_FOUND when job does not exist in database', async () => {
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(null);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(makeFindByIdQuery(null));
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -301,8 +322,8 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
     });
 
     it('rejects retrying a COMPLETED job with 400 CLEANUP_JOB_ALREADY_RESOLVED', async () => {
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(
-        makeTestJob({ status: StorageCleanupStatus.COMPLETED }) as any,
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(makeTestJob({ status: StorageCleanupStatus.COMPLETED })),
       );
 
       const res = await request(app)
@@ -315,8 +336,8 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
     });
 
     it('rejects retrying a RESOLVED job with 400 CLEANUP_JOB_ALREADY_RESOLVED', async () => {
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(
-        makeTestJob({ status: StorageCleanupStatus.RESOLVED }) as any,
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(makeTestJob({ status: StorageCleanupStatus.RESOLVED })),
       );
 
       const res = await request(app)
@@ -329,12 +350,14 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
 
     it('rejects retrying when worker lease is currently ACTIVE with 409 CLEANUP_JOB_LEASE_ACTIVE', async () => {
       const activeLeaseExpiry = new Date(Date.now() + 180000); // 3 minutes in future
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(
-        makeTestJob({
-          status: StorageCleanupStatus.IN_PROGRESS,
-          workerId: 'worker-node-1',
-          leaseExpiresAt: activeLeaseExpiry,
-        }) as any,
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(
+          makeTestJob({
+            status: StorageCleanupStatus.IN_PROGRESS,
+            workerId: 'worker-node-1',
+            leaseExpiresAt: activeLeaseExpiry,
+          }),
+        ),
       );
 
       const res = await request(app)
@@ -348,12 +371,14 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
 
     it('allows retry takeover when IN_PROGRESS job has an EXPIRED worker lease', async () => {
       const expiredLease = new Date(Date.now() - 30000); // Expired 30 seconds ago
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(
-        makeTestJob({
-          status: StorageCleanupStatus.IN_PROGRESS,
-          workerId: 'dead-worker-node',
-          leaseExpiresAt: expiredLease,
-        }) as any,
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(
+          makeTestJob({
+            status: StorageCleanupStatus.IN_PROGRESS,
+            workerId: 'dead-worker-node',
+            leaseExpiresAt: expiredLease,
+          }),
+        ),
       );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({
@@ -363,7 +388,7 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
           leaseExpiresAt: undefined,
         }) as any,
       );
-      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -385,7 +410,9 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
         workerId: 'worker-dead',
         leaseExpiresAt: new Date(Date.now() - 60000),
       });
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(initialJob as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(initialJob),
+      );
 
       const now = new Date();
       const updatedJob = makeTestJob({
@@ -399,7 +426,9 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
       const findOneAndUpdateSpy = vi
         .spyOn(StorageCleanupJobModel, 'findOneAndUpdate')
         .mockResolvedValue(updatedJob as any);
-      const auditSpy = vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      const auditSpy = vi
+        .spyOn(PartnerAuditLogModel, 'create')
+        .mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -421,7 +450,7 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
       expect((jobDto as any).privateUrl).toBeUndefined();
       expect((jobDto as any).downloadUrl).toBeUndefined();
 
-      // Verify atomic update was invoked with exact reset and lease unsetting
+      // Verify atomic update was invoked with exact reset, lease unsetting, and session
       expect(findOneAndUpdateSpy).toHaveBeenCalledWith(
         {
           _id: testJobId,
@@ -444,26 +473,29 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
             leaseExpiresAt: 1,
           },
         },
-        { new: true },
+        { session: fakeSession, new: true },
       );
 
       // Verify STORAGE_CLEANUP_JOB_RETRY_TRIGGERED audit event was emitted
       expect(auditSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          partnerId: mockPartnerId,
-          staffUserId: mockStaffSettingsId,
-          action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
-          previousState: expect.objectContaining({
-            jobId: testJobId.toHexString(),
-            status: StorageCleanupStatus.DEAD_LETTER,
-            attempts: 10,
+        [
+          expect.objectContaining({
+            partnerId: mockPartnerId,
+            staffUserId: mockStaffSettingsId,
+            action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
+            previousState: expect.objectContaining({
+              jobId: testJobId.toHexString(),
+              status: StorageCleanupStatus.DEAD_LETTER,
+              attempts: 10,
+            }),
+            newState: expect.objectContaining({
+              jobId: testJobId.toHexString(),
+              status: StorageCleanupStatus.PENDING,
+              attempts: 0,
+            }),
           }),
-          newState: expect.objectContaining({
-            jobId: testJobId.toHexString(),
-            status: StorageCleanupStatus.PENDING,
-            attempts: 0,
-          }),
-        }),
+        ],
+        { session: fakeSession },
       );
     });
 
@@ -473,11 +505,15 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
         status: StorageCleanupStatus.FAILED,
         attempts: 3,
       });
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(orphanJob as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(orphanJob),
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({ partnerId: undefined, status: StorageCleanupStatus.PENDING, attempts: 0 }) as any,
       );
-      const auditSpy = vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      const auditSpy = vi
+        .spyOn(PartnerAuditLogModel, 'create')
+        .mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -488,10 +524,13 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
       expect(res.body.data.job.partnerId).toBeNull();
 
       expect(auditSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          partnerId: undefined,
-          action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
-        }),
+        [
+          expect.objectContaining({
+            partnerId: undefined,
+            action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
+          }),
+        ],
+        { session: fakeSession },
       );
     });
 
@@ -502,7 +541,9 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
         status: StorageCleanupStatus.FAILED,
         lastError: sensitiveError,
       });
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(jobWithSensitiveError as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(jobWithSensitiveError),
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({
           status: StorageCleanupStatus.PENDING,
@@ -510,7 +551,7 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
           lastError: sensitiveError,
         }) as any,
       );
-      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue({} as any);
+      vi.spyOn(PartnerAuditLogModel, 'create').mockResolvedValue(makeLegacyAuditResult());
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -540,16 +581,17 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
         attempts: 5,
         lastError: 'Permanent failure',
       });
-      vi.spyOn(StorageCleanupJobModel, 'findById').mockResolvedValue(initialJob as any);
+      vi.spyOn(StorageCleanupJobModel, 'findById').mockReturnValue(
+        makeFindByIdQuery(initialJob),
+      );
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(
         makeTestJob({ status: StorageCleanupStatus.PENDING, attempts: 0 }) as any,
       );
 
-      const updateOneSpy = vi
-        .spyOn(StorageCleanupJobModel, 'updateOne')
-        .mockResolvedValue({ acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null } as any);
-
-      vi.spyOn(PartnerAuditLogModel, 'create').mockRejectedValue(new Error('Audit log MongoDB insertion failure'));
+      vi.spyOn(PartnerAuditLogModel, 'create').mockRejectedValue(
+        new Error('Audit log MongoDB insertion failure'),
+      );
+      const canonicalSpy = vi.spyOn(AuditLogService, 'recordEvent');
 
       const res = await request(app)
         .post(`/api/v1/admin/storage/cleanup-jobs/${testJobId.toHexString()}/retry`)
@@ -557,27 +599,14 @@ describe('Phase 1A Task P1A-12: Admin Cleanup Job Retry API', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.error.code).toBe('AUDIT_LOG_FAILED');
-
-      // Verify rollback restored prior status FAILED and attempts 5
-      expect(updateOneSpy).toHaveBeenCalledWith(
-        {
-          _id: testJobId,
-          status: StorageCleanupStatus.PENDING,
-          nextRetryAt: expect.any(Date),
-        },
-        expect.objectContaining({
-          $set: expect.objectContaining({
-            status: StorageCleanupStatus.FAILED,
-            attempts: 5,
-          }),
-        }),
-      );
+      expect(transactionModule.withTransaction).toHaveBeenCalledTimes(1);
+      expect(canonicalSpy).not.toHaveBeenCalled();
     });
 
     it('returns 409 CLEANUP_JOB_CONFLICT when atomic update matches no document due to concurrent modification', async () => {
       vi.spyOn(StorageCleanupJobModel, 'findById')
-        .mockResolvedValueOnce(makeTestJob({ status: StorageCleanupStatus.FAILED }) as any)
-        .mockResolvedValueOnce(makeTestJob({ status: StorageCleanupStatus.FAILED }) as any);
+        .mockReturnValueOnce(makeFindByIdQuery(makeTestJob({ status: StorageCleanupStatus.FAILED })))
+        .mockReturnValueOnce(makeFindByIdQuery(makeTestJob({ status: StorageCleanupStatus.FAILED })));
 
       // Concurrent race condition: findOneAndUpdate matches 0 documents
       vi.spyOn(StorageCleanupJobModel, 'findOneAndUpdate').mockResolvedValue(null);

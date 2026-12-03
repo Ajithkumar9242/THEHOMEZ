@@ -7,6 +7,8 @@ import {
   StorageCleanupTriggerReason,
 } from '../../models/storage-cleanup-job.model.js';
 import { PartnerAuditLogModel } from '../../models/partner-audit-log.model.js';
+import { AuditLogService } from '../audit/audit-log.service.js';
+import { withTransaction } from '../../database/transaction.js';
 import type {
   IStorageCleanupJobDto,
   IStorageCleanupJobRetryResponseDto,
@@ -255,188 +257,221 @@ export class StorageCleanupService {
     const jobObjectId = new Types.ObjectId(jobId);
     const staffObjectId = new Types.ObjectId(staffUser.id);
 
-    // 1. Fetch current job record
-    const existingJob = await StorageCleanupJobModel.findById(jobObjectId);
-    if (!existingJob) {
-      throw new StorageCleanupError('Cleanup job not found', 'CLEANUP_JOB_NOT_FOUND', 404);
-    }
-
-    // 2. Reject terminal states (already COMPLETED or RESOLVED)
-    if (
-      existingJob.status === StorageCleanupStatus.COMPLETED ||
-      existingJob.status === StorageCleanupStatus.RESOLVED
-    ) {
-      throw new StorageCleanupError(
-        'Cleanup job is already resolved and cannot be retried',
-        'CLEANUP_JOB_ALREADY_RESOLVED',
-        400,
-      );
-    }
-
     const now = new Date();
+    let isAuditStage = false;
 
-    // 3. Reject active worker leases (IN_PROGRESS with unexpired lease)
-    if (
-      existingJob.status === StorageCleanupStatus.IN_PROGRESS &&
-      existingJob.leaseExpiresAt &&
-      existingJob.leaseExpiresAt > now
-    ) {
-      throw new StorageCleanupError(
-        'Cannot retry cleanup job while active worker lease is held',
-        'CLEANUP_JOB_LEASE_ACTIVE',
-        409,
-      );
-    }
-
-    // 4. Atomic state reset to PENDING with attempts = 0 and nextRetryAt = now
-    const updatedJob = await StorageCleanupJobModel.findOneAndUpdate(
-      {
-        _id: jobObjectId,
-        status: { $nin: [StorageCleanupStatus.COMPLETED, StorageCleanupStatus.RESOLVED] },
-        $or: [
-          { status: { $ne: StorageCleanupStatus.IN_PROGRESS } },
-          { leaseExpiresAt: { $lte: now } },
-          { leaseExpiresAt: null },
-          { leaseExpiresAt: { $exists: false } },
-        ],
-      },
-      {
-        $set: {
-          status: StorageCleanupStatus.PENDING,
-          attempts: 0,
-          nextRetryAt: now,
-        },
-        $unset: {
-          workerId: 1,
-          leaseExpiresAt: 1,
-        },
-      },
-      { new: true },
-    );
-
-    if (!updatedJob) {
-      // Re-query to determine exact conflict cause
-      const freshJob = await StorageCleanupJobModel.findById(jobObjectId);
-      if (!freshJob) {
-        throw new StorageCleanupError('Cleanup job not found', 'CLEANUP_JOB_NOT_FOUND', 404);
-      }
-      if (
-        freshJob.status === StorageCleanupStatus.COMPLETED ||
-        freshJob.status === StorageCleanupStatus.RESOLVED
-      ) {
-        throw new StorageCleanupError(
-          'Cleanup job is already resolved and cannot be retried',
-          'CLEANUP_JOB_ALREADY_RESOLVED',
-          400,
-        );
-      }
-      if (
-        freshJob.status === StorageCleanupStatus.IN_PROGRESS &&
-        freshJob.leaseExpiresAt &&
-        freshJob.leaseExpiresAt > now
-      ) {
-        throw new StorageCleanupError(
-          'Cannot retry cleanup job while active worker lease is held',
-          'CLEANUP_JOB_LEASE_ACTIVE',
-          409,
-        );
-      }
-      throw new StorageCleanupError(
-        'Cleanup job could not be retried due to a concurrent conflict',
-        'CLEANUP_JOB_CONFLICT',
-        409,
-      );
-    }
-
-    // 5. Emit mandatory STORAGE_CLEANUP_JOB_RETRY_TRIGGERED audit event
+    let updatedJob;
     try {
-      await PartnerAuditLogModel.create({
-        partnerId: updatedJob.partnerId,
-        staffUserId: staffObjectId,
-        action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
-        previousState: {
-          jobId: existingJob._id.toString(),
-          status: existingJob.status,
-          attempts: existingJob.attempts,
-          triggerReason: existingJob.triggerReason,
-          nextRetryAt: existingJob.nextRetryAt ? existingJob.nextRetryAt.toISOString() : undefined,
-          lastError: existingJob.lastError,
-          workerId: existingJob.workerId,
-          leaseExpiresAt: existingJob.leaseExpiresAt
-            ? existingJob.leaseExpiresAt.toISOString()
-            : undefined,
-        },
-        newState: {
-          jobId: updatedJob._id.toString(),
-          status: updatedJob.status,
-          attempts: updatedJob.attempts,
-          triggerReason: updatedJob.triggerReason,
-          nextRetryAt: updatedJob.nextRetryAt.toISOString(),
-          lastError: updatedJob.lastError,
-        },
-        reason: 'Administrative manual retry of pending/failed storage cleanup job',
-        metadata: {
-          staffEmail: staffUser.email,
-          ipAddress: auditMetadata?.ipAddress,
-          userAgent: auditMetadata?.userAgent,
-          correlationId: auditMetadata?.correlationId,
-        },
+      updatedJob = await withTransaction(async (session) => {
+        isAuditStage = false;
+
+        // 1. Fetch current job record inside transaction
+        const existingJob = await StorageCleanupJobModel.findById(jobObjectId).session(session);
+        if (!existingJob) {
+          throw new StorageCleanupError('Cleanup job not found', 'CLEANUP_JOB_NOT_FOUND', 404);
+        }
+
+        // 2. Reject terminal states (already COMPLETED or RESOLVED)
+        if (
+          existingJob.status === StorageCleanupStatus.COMPLETED ||
+          existingJob.status === StorageCleanupStatus.RESOLVED
+        ) {
+          throw new StorageCleanupError(
+            'Cleanup job is already resolved and cannot be retried',
+            'CLEANUP_JOB_ALREADY_RESOLVED',
+            400,
+          );
+        }
+
+        // 3. Reject active worker leases (IN_PROGRESS with unexpired lease)
+        if (
+          existingJob.status === StorageCleanupStatus.IN_PROGRESS &&
+          existingJob.leaseExpiresAt &&
+          existingJob.leaseExpiresAt > now
+        ) {
+          throw new StorageCleanupError(
+            'Cannot retry cleanup job while active worker lease is held',
+            'CLEANUP_JOB_LEASE_ACTIVE',
+            409,
+          );
+        }
+
+        // 4. Atomic state reset to PENDING with attempts = 0 and nextRetryAt = now
+        const resetJob = await StorageCleanupJobModel.findOneAndUpdate(
+          {
+            _id: jobObjectId,
+            status: { $nin: [StorageCleanupStatus.COMPLETED, StorageCleanupStatus.RESOLVED] },
+            $or: [
+              { status: { $ne: StorageCleanupStatus.IN_PROGRESS } },
+              { leaseExpiresAt: { $lte: now } },
+              { leaseExpiresAt: null },
+              { leaseExpiresAt: { $exists: false } },
+            ],
+          },
+          {
+            $set: {
+              status: StorageCleanupStatus.PENDING,
+              attempts: 0,
+              nextRetryAt: now,
+            },
+            $unset: {
+              workerId: 1,
+              leaseExpiresAt: 1,
+            },
+          },
+          { session, new: true },
+        );
+
+        if (!resetJob) {
+          const freshJob = await StorageCleanupJobModel.findById(jobObjectId).session(session);
+          if (!freshJob) {
+            throw new StorageCleanupError('Cleanup job not found', 'CLEANUP_JOB_NOT_FOUND', 404);
+          }
+          if (
+            freshJob.status === StorageCleanupStatus.COMPLETED ||
+            freshJob.status === StorageCleanupStatus.RESOLVED
+          ) {
+            throw new StorageCleanupError(
+              'Cleanup job is already resolved and cannot be retried',
+              'CLEANUP_JOB_ALREADY_RESOLVED',
+              400,
+            );
+          }
+          if (
+            freshJob.status === StorageCleanupStatus.IN_PROGRESS &&
+            freshJob.leaseExpiresAt &&
+            freshJob.leaseExpiresAt > now
+          ) {
+            throw new StorageCleanupError(
+              'Cannot retry cleanup job while active worker lease is held',
+              'CLEANUP_JOB_LEASE_ACTIVE',
+              409,
+            );
+          }
+          throw new StorageCleanupError(
+            'Cleanup job could not be retried due to a concurrent conflict',
+            'CLEANUP_JOB_CONFLICT',
+            409,
+          );
+        }
+
+        // 5. Emit mandatory STORAGE_CLEANUP_JOB_RETRY_TRIGGERED legacy + canonical audit events atomically
+        isAuditStage = true;
+        const [legacyAudit] = await PartnerAuditLogModel.create(
+          [
+            {
+              partnerId: resetJob.partnerId,
+              staffUserId: staffObjectId,
+              action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
+              previousState: {
+                jobId: existingJob._id.toString(),
+                status: existingJob.status,
+                attempts: existingJob.attempts,
+                triggerReason: existingJob.triggerReason,
+                nextRetryAt: existingJob.nextRetryAt
+                  ? existingJob.nextRetryAt.toISOString()
+                  : undefined,
+                lastError: existingJob.lastError,
+                workerId: existingJob.workerId,
+                leaseExpiresAt: existingJob.leaseExpiresAt
+                  ? existingJob.leaseExpiresAt.toISOString()
+                  : undefined,
+              },
+              newState: {
+                jobId: resetJob._id.toString(),
+                status: resetJob.status,
+                attempts: resetJob.attempts,
+                triggerReason: resetJob.triggerReason,
+                nextRetryAt: resetJob.nextRetryAt.toISOString(),
+                lastError: resetJob.lastError,
+              },
+              reason: 'Administrative manual retry of pending/failed storage cleanup job',
+              metadata: {
+                staffEmail: staffUser.email,
+                ipAddress: auditMetadata?.ipAddress,
+                userAgent: auditMetadata?.userAgent,
+                correlationId: auditMetadata?.correlationId,
+              },
+            },
+          ],
+          { session },
+        );
+
+        if (!legacyAudit) {
+          throw new StorageCleanupError(
+            'Failed to record cleanup job retry audit trail',
+            'AUDIT_LOG_FAILED',
+            500,
+          );
+        }
+
+        await AuditLogService.recordEvent(
+          {
+            action: 'STORAGE_CLEANUP_JOB_RETRY_TRIGGERED',
+            actor: {
+              id: staffUser.id,
+              type: 'STAFF',
+              email: staffUser.email,
+            },
+            target: {
+              entityType: 'SYSTEM_STORAGE',
+              entityId: resetJob._id.toString(),
+              ...(resetJob.partnerId
+                ? {
+                    parentEntityType: 'PARTNER',
+                    parentEntityId: resetJob.partnerId.toString(),
+                  }
+                : {}),
+              label: `Storage Cleanup Job: ${resetJob._id.toString()}`,
+            },
+            reason: 'Administrative manual retry of pending/failed storage cleanup job',
+            changes: [
+              {
+                field: 'status',
+                oldValue: existingJob.status,
+                newValue: resetJob.status,
+              },
+              {
+                field: 'attempts',
+                oldValue: existingJob.attempts,
+                newValue: resetJob.attempts,
+              },
+            ],
+            metadata: {
+              jobId: resetJob._id.toString(),
+              triggerReason: resetJob.triggerReason,
+              staffEmail: staffUser.email,
+              ipAddress: auditMetadata?.ipAddress,
+              userAgent: auditMetadata?.userAgent,
+              correlationId: auditMetadata?.correlationId,
+            },
+            timestamp: legacyAudit.createdAt,
+            source: {
+              collection: 'partner_audit_logs',
+              id: legacyAudit._id.toString(),
+            },
+          },
+          { session },
+        );
+
+        return resetJob;
       });
-    } catch (auditErr) {
-      logger.error(
-        { err: auditErr, jobId },
-        'StorageCleanupService: Mandatory STORAGE_CLEANUP_JOB_RETRY_TRIGGERED audit log creation failed. Rolling back retry state.',
-      );
-
-      // Rollback cleanup job state to preserve audit immutability invariant
-      try {
-        const rollbackFilter: Record<string, unknown> = {
-          _id: jobObjectId,
-          status: StorageCleanupStatus.PENDING,
-          nextRetryAt: now,
-        };
-
-        const rollbackSet: Record<string, unknown> = {
-          status: existingJob.status,
-          attempts: existingJob.attempts,
-          nextRetryAt: existingJob.nextRetryAt,
-        };
-        const rollbackUnset: Record<string, unknown> = {};
-
-        if (existingJob.lastError !== undefined) {
-          rollbackSet.lastError = existingJob.lastError;
-        }
-        if (existingJob.workerId !== undefined) {
-          rollbackSet.workerId = existingJob.workerId;
-        } else {
-          rollbackUnset.workerId = 1;
-        }
-        if (existingJob.leaseExpiresAt !== undefined) {
-          rollbackSet.leaseExpiresAt = existingJob.leaseExpiresAt;
-        } else {
-          rollbackUnset.leaseExpiresAt = 1;
-        }
-
-        const rollbackUpdate: Record<string, unknown> = {
-          $set: rollbackSet,
-        };
-        if (Object.keys(rollbackUnset).length > 0) {
-          rollbackUpdate.$unset = rollbackUnset;
-        }
-
-        await StorageCleanupJobModel.updateOne(rollbackFilter, rollbackUpdate);
-      } catch (rollbackErr) {
+    } catch (err) {
+      if (err instanceof StorageCleanupError) {
+        throw err;
+      }
+      if (isAuditStage) {
         logger.error(
-          { err: rollbackErr, jobId },
-          'StorageCleanupService: Failed to rollback cleanup job state after audit log failure',
+          { err, jobId },
+          'StorageCleanupService: Mandatory STORAGE_CLEANUP_JOB_RETRY_TRIGGERED audit log creation failed. Transaction rolled back.',
+        );
+        throw new StorageCleanupError(
+          'Failed to record cleanup job retry audit trail',
+          'AUDIT_LOG_FAILED',
+          500,
         );
       }
-
-      throw new StorageCleanupError(
-        'Failed to record cleanup job retry audit trail',
-        'AUDIT_LOG_FAILED',
-        500,
-      );
+      throw err;
     }
 
     // 6. Return sanitized updated job DTO (storageKey, private paths, URLs and secrets strictly excluded)

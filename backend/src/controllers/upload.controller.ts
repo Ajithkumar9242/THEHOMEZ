@@ -16,6 +16,8 @@ import { storageCleanupService } from '../services/storage/storage-cleanup.servi
 import { validateDocumentSignature } from '../services/storage/file-signature.validator.js';
 import { PartnerModel, type IPartnerDocumentItem } from '../models/partner.model.js';
 import { PartnerAuditLogModel } from '../models/partner-audit-log.model.js';
+import { AuditLogService } from '../services/audit/audit-log.service.js';
+import { withTransaction } from '../database/transaction.js';
 import { StorageCleanupTriggerReason } from '../models/storage-cleanup-job.model.js';
 import { logger } from '../logger/logger.js';
 
@@ -237,30 +239,100 @@ export class UploadController {
         isDeleted: false,
       };
 
-      // Persist document subdocument with compensation safety
+      // Persist document subdocument, legacy audit, and canonical audit atomically in one transaction.
+      // External Cloudinary upload/tag/delete operations remain outside MongoDB transaction boundaries.
+      let isAuditStage = false;
       try {
-        const updateResult = await PartnerModel.updateOne(
-          { _id: partnerId },
-          { $push: { documents: newDoc } },
-        );
+        await withTransaction(async (session) => {
+          isAuditStage = false;
+          const updateResult = await PartnerModel.updateOne(
+            { _id: partnerId },
+            { $push: { documents: newDoc } },
+            { session },
+          );
 
-        if (updateResult.matchedCount === 0) {
-          throw new Error(`Partner not found during document attachment (matchedCount === 0)`);
-        }
+          if (updateResult.matchedCount === 0) {
+            throw new Error(`Partner not found during document attachment (matchedCount === 0)`);
+          }
 
-        // Best-effort post-persist tag update
-        await cloudinaryPrivateStorageAdapter
-          .updateObjectTags(uploadResult.storageKey, { status: 'COMMITTED' })
-          .catch((tagErr) => {
-            logger.warn(
-              { err: tagErr, storageKey: uploadResult.storageKey },
-              'UploadController: Best-effort COMMITTED tag update failed (will be healed by reconciliation)',
-            );
-          });
-      } catch (dbErr) {
+          isAuditStage = true;
+          const [legacyAudit] = await PartnerAuditLogModel.create(
+            [
+              {
+                partnerId: partner._id,
+                staffUserId: new Types.ObjectId(req.user!.id),
+                action: 'PARTNER_DOCUMENT_UPLOADED',
+                previousState: {
+                  documentCount: partner.documents?.length || 0,
+                },
+                newState: {
+                  documentId: docId,
+                  documentType,
+                  storageKey: uploadResult.storageKey,
+                  sha256Hash,
+                  fileSizeBytes: uploadResult.bytes,
+                  originalFilename: req.file!.originalname,
+                },
+                reason: `KYC document ${documentType} uploaded by staff user`,
+                metadata: {
+                  correlationId: req.correlationId,
+                  staffEmail: req.user?.email,
+                  ipAddress: req.ip,
+                  userAgent: req.get('user-agent'),
+                },
+              },
+            ],
+            { session },
+          );
+
+          if (!legacyAudit) {
+            throw new Error('Failed to record legacy partner audit log');
+          }
+
+          await AuditLogService.recordEvent(
+            {
+              action: 'PARTNER_DOCUMENT_UPLOADED',
+              actor: {
+                id: req.user!.id,
+                type: 'STAFF',
+                email: req.user?.email,
+              },
+              target: {
+                entityType: 'PARTNER',
+                entityId: partner._id.toString(),
+                label: `KYC Document: ${documentType}`,
+              },
+              reason: `KYC document ${documentType} uploaded by staff user`,
+              changes: [
+                {
+                  field: 'documents',
+                  oldValue: null,
+                  newValue: docId.toString(),
+                },
+              ],
+              metadata: {
+                documentType,
+                originalFilename: req.file!.originalname,
+                sha256Hash,
+                fileSizeBytes: uploadResult.bytes,
+                staffEmail: req.user?.email,
+                ipAddress: req.ip,
+                userAgent: req.get('user-agent'),
+                correlationId: req.correlationId,
+              },
+              timestamp: legacyAudit.createdAt,
+              source: {
+                collection: 'partner_audit_logs',
+                id: legacyAudit._id.toString(),
+              },
+            },
+            { session },
+          );
+        });
+      } catch (txErr) {
         logger.error(
-          { err: dbErr, partnerId, storageKey: uploadResult.storageKey },
-          'UploadController: Database persistence failed after upload. Executing compensation.',
+          { err: txErr, partnerId, documentId: docId, storageKey: uploadResult.storageKey, isAuditStage },
+          'UploadController: Transactional persistence/audit failed after upload. Executing storage compensation.',
         );
 
         try {
@@ -282,103 +354,24 @@ export class UploadController {
         res.status(500).json({
           success: false,
           error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Failed to record document upload. Storage cleanup compensation was triggered.',
+            code: isAuditStage ? 'AUDIT_LOG_FAILED' : 'INTERNAL_ERROR',
+            message: isAuditStage
+              ? 'Mandatory audit event could not be recorded. Document upload has been rolled back.'
+              : 'Failed to record document upload. Storage cleanup compensation was triggered.',
           },
         });
         return;
       }
 
-      // Emit mandatory audit log with safe rollback strategy if audit persistence fails
-      try {
-        await PartnerAuditLogModel.create({
-          partnerId: partner._id,
-          staffUserId: new Types.ObjectId(req.user!.id),
-          action: 'PARTNER_DOCUMENT_UPLOADED',
-          previousState: {
-            documentCount: partner.documents?.length || 0,
-          },
-          newState: {
-            documentId: docId,
-            documentType,
-            storageKey: uploadResult.storageKey,
-            sha256Hash,
-            fileSizeBytes: uploadResult.bytes,
-            originalFilename: req.file.originalname,
-          },
-          reason: `KYC document ${documentType} uploaded by staff user`,
-          metadata: {
-            correlationId: req.correlationId,
-            staffEmail: req.user?.email,
-            ipAddress: req.ip,
-            userAgent: req.get('user-agent'),
-          },
+      // Best-effort post-commit tag update (healed by reconciliation if it fails)
+      await cloudinaryPrivateStorageAdapter
+        .updateObjectTags(uploadResult.storageKey, { status: 'COMMITTED' })
+        .catch((tagErr) => {
+          logger.warn(
+            { err: tagErr, storageKey: uploadResult.storageKey },
+            'UploadController: Best-effort COMMITTED tag update failed (will be healed by reconciliation)',
+          );
         });
-      } catch (auditErr) {
-        logger.error(
-          { err: auditErr, partnerId, documentId: docId, storageKey: uploadResult.storageKey },
-          'UploadController: Mandatory audit log creation failed. Rolling back persisted document and storage.',
-        );
-
-        // Roll back MongoDB document subdocument and verify rollback success
-        try {
-          const pullResult = await PartnerModel.updateOne(
-            { _id: partnerId },
-            { $pull: { documents: { _id: docId } } },
-          );
-          if (pullResult.modifiedCount === 0) {
-            logger.fatal(
-              { partnerId, documentId: docId, storageKey: uploadResult.storageKey },
-              'UploadController: Critical state inconsistency — document subdocument was not removed from MongoDB during audit rollback (modifiedCount === 0)',
-            );
-            await storageCleanupService.recordCompensationFailure({
-              storageKey: uploadResult.storageKey,
-              partnerId,
-              documentId: docId,
-              triggerReason: StorageCleanupTriggerReason.UPLOAD_FAILED,
-              error: 'Audit log rollback failed: document subdocument was not removed from MongoDB (modifiedCount === 0)',
-            });
-          }
-        } catch (rollbackDbErr) {
-          logger.fatal(
-            { err: rollbackDbErr, partnerId, documentId: docId, storageKey: uploadResult.storageKey },
-            'UploadController: Critical state inconsistency — MongoDB error during document subdocument pull rollback',
-          );
-          await storageCleanupService.recordCompensationFailure({
-            storageKey: uploadResult.storageKey,
-            partnerId,
-            documentId: docId,
-            triggerReason: StorageCleanupTriggerReason.UPLOAD_FAILED,
-            error: `Audit log rollback failed: MongoDB error during document pull: ${(rollbackDbErr as Error)?.message}`,
-          });
-        }
-
-        // Roll back storage asset
-        try {
-          await cloudinaryPrivateStorageAdapter.deletePrivateDocument(uploadResult.storageKey);
-        } catch (cleanupErr) {
-          logger.error(
-            { err: cleanupErr, storageKey: uploadResult.storageKey },
-            'UploadController: Storage deletion failed during audit rollback. Registering durable cleanup failure.',
-          );
-          await storageCleanupService.recordCompensationFailure({
-            storageKey: uploadResult.storageKey,
-            partnerId,
-            documentId: docId,
-            triggerReason: StorageCleanupTriggerReason.UPLOAD_FAILED,
-            error: (cleanupErr as Error)?.message || 'Storage deletion failed during audit rollback',
-          });
-        }
-
-        res.status(500).json({
-          success: false,
-          error: {
-            code: 'AUDIT_LOG_FAILED',
-            message: 'Mandatory audit event could not be recorded. Document upload has been rolled back.',
-          },
-        });
-        return;
-      }
 
       const response: IApiResponse<IUploadPartnerDocumentResponseDto> = {
         success: true,
