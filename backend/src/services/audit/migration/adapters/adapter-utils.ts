@@ -69,14 +69,16 @@ export async function fetchCreatedAtBatch<TDoc extends { _id: unknown; createdAt
   cursor: SourceCursor,
   batchSize: number,
   cutoffTimestamp: Date,
+  projection?: Record<string, 0 | 1>,
 ): Promise<AdapterBatchFetchResult<TDoc>> {
   if (!cursor.timestamp) {
     const invalidFilter: Record<string, unknown> = {
       createdAt: { $not: { $type: 'date' } },
       ...(cursor.id ? { _id: { $gt: new Types.ObjectId(cursor.id) } } : {}),
     };
-    const invalidItems = await model
-      .find(invalidFilter)
+    const invalidQuery = model.find(invalidFilter);
+    if (projection) invalidQuery.select(projection);
+    const invalidItems = await invalidQuery
       .sort({ _id: 1 })
       .limit(batchSize)
       .lean<TDoc[]>();
@@ -94,8 +96,9 @@ export async function fetchCreatedAtBatch<TDoc extends { _id: unknown; createdAt
   }
 
   const validFilter = buildCompoundCursorFilter(cursor, cutoffTimestamp);
-  const items = await model
-    .find(validFilter)
+  const validQuery = model.find(validFilter);
+  if (projection) validQuery.select(projection);
+  const items = await validQuery
     .sort({ createdAt: 1, _id: 1 })
     .limit(batchSize)
     .lean<TDoc[]>();

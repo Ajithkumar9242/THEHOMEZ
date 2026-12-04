@@ -61,6 +61,9 @@ export class PriceHistorySourceAdapter
       cursor,
       batchSize,
       cutoffTimestamp,
+      { _id: 1, createdAt: 1, action: 1, changedBy: 1, pricingId: 1,
+        previousB2cPricePaise: 1, newB2cPricePaise: 1, previousB2cMrpPaise: 1, newB2cMrpPaise: 1,
+        previousB2bPricePaise: 1, newB2bPricePaise: 1, previousTiers: 1, newTiers: 1, changeReason: 1 },
     );
   }
 

@@ -3,6 +3,8 @@ export * from './state-projection.js';
 export * from './provenance-verifier.js';
 export * from './checkpoint.service.js';
 export * from './audit-migration.engine.js';
+export * from './adapter-registry.js';
+export * from './audit-migration.dry-run.js';
 export * from './adapters/partner-audit.adapter.js';
 export * from './adapters/customer-audit.adapter.js';
 export * from './adapters/order-audit.adapter.js';

@@ -63,6 +63,7 @@ export class PartnerApplicationSourceAdapter
     }
 
     const items = await PartnerApplicationModel.find(filter)
+      .select({ _id: 1, businessName: 1, auditHistory: 1 })
       .sort({ _id: 1 })
       .limit(batchSize)
       .lean<IPartnerApplicationDocument[]>();

@@ -58,6 +58,8 @@ export class OrderAuditSourceAdapter
       cursor,
       batchSize,
       cutoffTimestamp,
+      { _id: 1, createdAt: 1, action: 1, actorId: 1, actorEmail: 1, actorRole: 1, orderId: 1,
+        fulfilmentUnitId: 1, previousState: 1, newState: 1, reason: 1, ipAddress: 1, userAgent: 1 },
     );
   }
 

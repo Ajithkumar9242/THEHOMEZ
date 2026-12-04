@@ -38,6 +38,8 @@ export class CustomerAuditSourceAdapter
       cursor,
       batchSize,
       cutoffTimestamp,
+      { _id: 1, createdAt: 1, action: 1, staffUserId: 1, targetCustomerId: 1, previousState: 1, newState: 1, reason: 1,
+        'metadata.staffEmail': 1, 'metadata.ipAddress': 1, 'metadata.userAgent': 1, 'metadata.correlationId': 1 },
     );
   }
 

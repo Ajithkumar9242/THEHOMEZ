@@ -38,6 +38,7 @@ export class PartnerAvailabilitySourceAdapter
       cursor,
       batchSize,
       cutoffTimestamp,
+      { _id: 1, createdAt: 1, partnerProductId: 1, partnerId: 1, changedBy: 1, previousState: 1, newState: 1 },
     );
   }
 

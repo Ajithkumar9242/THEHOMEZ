@@ -33,6 +33,8 @@ export interface AdapterBatchFetchResult<TSource> {
 /**
  * Contract for every historical audit source adapter.
  * Each adapter is responsible for deterministic batch fetching and pure mapping/validation.
+ * `cutoffTimestamp` is supplied again at mapping time so embedded sources do not rely on
+ * mutable per-fetch adapter state when multiple dry-runs overlap.
  */
 export interface IHistoricalAuditSourceAdapter<TSource = unknown> {
   readonly sourceCollection: AuditProvenanceSourceCollection;
@@ -41,7 +43,7 @@ export interface IHistoricalAuditSourceAdapter<TSource = unknown> {
     batchSize: number,
     cutoffTimestamp: Date,
   ): Promise<AdapterBatchFetchResult<TSource>>;
-  mapItem(item: TSource): AdapterItemOutcome[];
+  mapItem(item: TSource, cutoffTimestamp?: Date): AdapterItemOutcome[];
 }
 
 export interface IMigrationExecutionOptions {
