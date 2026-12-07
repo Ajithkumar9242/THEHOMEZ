@@ -88,6 +88,19 @@ describe('read-only catalogue clients', () => {
 });
 
 describe('administrative product mutation client', () => {
+  it('calls schedule and cancel endpoints with an ISO UTC instant', async () => {
+    const product = { id: 'p1', scheduledPublishAt: '2027-01-15T05:00:00.000Z' };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(response({ product }))
+      .mockResolvedValueOnce(response({ product: { ...product, scheduledPublishAt: null } })));
+    expect(await productClient.schedulePublication('p1', product.scheduledPublishAt)).toEqual(product);
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/v1/products/p1/publication-schedule', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ scheduledPublishAt: product.scheduledPublishAt }),
+    }));
+    expect((await productClient.cancelPublicationSchedule('p1')).scheduledPublishAt).toBeNull();
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/products/p1/publication-schedule', expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('calls POST /products with JSON body on create', async () => {
     const mockProduct = { id: 'p1', title: 'Cement', brand: 'UltraTech', status: 'DRAFT' };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ product: mockProduct })));

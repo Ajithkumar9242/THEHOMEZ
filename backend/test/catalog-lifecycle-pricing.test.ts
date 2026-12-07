@@ -15,6 +15,7 @@ import { ServiceAreaModel } from '../src/models/service-area.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
 import { registerTestFixture } from '../src/database/test-guard.js';
+import { cleanupStaffTestSessions, createStaffTestSession } from './helpers/staff-test-session.js';
 import { UserType, UserStatus, PermissionCode } from '@thehomez/shared-types';
 import type { Application } from 'express';
 
@@ -45,6 +46,7 @@ describe('Milestone 4 Step 5.7: Catalogue Lifecycle Integration & Pricing Govern
   const createdServiceAreaIds: mongoose.Types.ObjectId[] = [];
   const createdRoleIds: mongoose.Types.ObjectId[] = [];
   const createdUserIds: mongoose.Types.ObjectId[] = [];
+  const createdStaffSessionIds: string[] = [];
 
   beforeAll(async () => {
     try {
@@ -97,6 +99,8 @@ describe('Milestone 4 Step 5.7: Catalogue Lifecycle Integration & Pricing Govern
 
   async function cleanDatabase() {
     if (!isDbConnected) return;
+
+    await cleanupStaffTestSessions(createdStaffSessionIds.splice(0));
 
     if (createdPricingIds.length > 0) {
       const ids = [...createdPricingIds];
@@ -257,8 +261,11 @@ describe('Milestone 4 Step 5.7: Catalogue Lifecycle Integration & Pricing Govern
       registerTestFixture('User', catalogPublisherUser._id);
     }
 
-    catalogWriterToken = tokenService.signAccessToken(catalogWriterUser);
-    catalogPublisherToken = tokenService.signAccessToken(catalogPublisherUser);
+    const writerSession = await createStaffTestSession(tokenService, catalogWriterUser);
+    const publisherSession = await createStaffTestSession(tokenService, catalogPublisherUser);
+    createdStaffSessionIds.push(writerSession.sessionId, publisherSession.sessionId);
+    catalogWriterToken = writerSession.accessToken;
+    catalogPublisherToken = publisherSession.accessToken;
   });
 
   // Helper to create a standalone draft product

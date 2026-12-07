@@ -156,6 +156,17 @@ describe('category browser pages', { timeout: 15000 }, () => {
     expect(await screen.findByText('No categories found')).toBeInTheDocument();
   });
 
+  it('does not present synthetic timestamps as persisted category metadata', async () => {
+    vi.mocked(useAuth).mockReturnValue(authState(staff));
+    vi.mocked(categoryClient.getTree).mockResolvedValue({ categories });
+    renderRoutes();
+    fireEvent.click(await screen.findByText('Materials'));
+
+    expect(await screen.findByText('Parent category')).toBeInTheDocument();
+    expect(screen.queryByText('Created')).not.toBeInTheDocument();
+    expect(screen.queryByText('Last updated')).not.toBeInTheDocument();
+  });
+
   it('requests inactive records only when the authorized user opts in', async () => {
     vi.mocked(useAuth).mockReturnValue(authState(staff));
     vi.mocked(categoryClient.getTree).mockResolvedValue({ categories });

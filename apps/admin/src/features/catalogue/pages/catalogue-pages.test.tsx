@@ -145,6 +145,7 @@ describe('catalogue pages', () => {
     denied.unmount();
     vi.mocked(useAuth).mockReturnValue(auth());
     vi.mocked(productClient.get).mockResolvedValue(product);
+    vi.mocked(variantClient.list).mockResolvedValue([variant]);
     vi.mocked(getCategories).mockResolvedValue({
       tree: [],
       labels: new Map([
@@ -155,9 +156,9 @@ describe('catalogue pages', () => {
     vi.mocked(getUnitLabels).mockResolvedValue(new Map([['PIECE', 'Piece (pc)']]));
     routes('/catalogue/products/p1');
     expect(await screen.findByRole('heading', { level: 1, name: 'Red Brick' })).toBeInTheDocument();
-    expect(screen.getByText('Materials')).toBeInTheDocument();
+    expect(await screen.findByText('Materials')).toBeInTheDocument();
     expect(screen.getByText('color')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /view variants/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /manage variants/i })).toBeInTheDocument();
     expect(screen.queryByText('staff-id')).not.toBeInTheDocument();
   });
   it('shows the contextual pricing entry only to staff with PRICING_READ', async () => {
@@ -205,7 +206,8 @@ describe('catalogue pages', () => {
         </AdminLayout>
       </MemoryRouter>,
     );
-    expect(screen.getByText('Products')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    expect(await screen.findByText('Products')).toBeInTheDocument();
     allowedNav.unmount();
     vi.mocked(useAuth).mockReturnValue(auth([]));
     render(
@@ -215,6 +217,7 @@ describe('catalogue pages', () => {
         </AdminLayout>
       </MemoryRouter>,
     );
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
     expect(screen.queryByText('Products')).not.toBeInTheDocument();
   });
   it('lists only variants matching the selected parent and loads nested variant details', async () => {

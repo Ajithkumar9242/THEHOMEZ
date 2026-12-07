@@ -75,6 +75,7 @@ export class ProductService {
       stepIncrement: doc.stepIncrement ?? null,
       publishedBy: doc.publishedBy ? doc.publishedBy.toString() : null,
       publishedAt: doc.publishedAt ? doc.publishedAt.toISOString() : null,
+      scheduledPublishAt: doc.scheduledPublishAt ? doc.scheduledPublishAt.toISOString() : null,
       createdBy: doc.createdBy.toString(),
       updatedBy: doc.updatedBy.toString(),
       version: doc.version,
@@ -445,6 +446,7 @@ export class ProductService {
     const activeVariants = await ProductVariantModel.find({
       _id: { $in: pricedVariantIds },
       status: 'ACTIVE',
+      publishedAt: { $ne: null },
     }).select('productId');
 
     const multiVariantParentIds = activeVariants.map((v) => v.productId);
@@ -455,6 +457,7 @@ export class ProductService {
     const filter: Record<string, unknown> = {
       _id: { $in: eligibleProductIds },
       status: 'ACTIVE',
+      publishedAt: { $ne: null },
       categoryId: { $in: activeCategoryIds },
       subcategoryId: { $in: activeCategoryIds },
     };
@@ -503,7 +506,7 @@ export class ProductService {
     variants: unknown[];
   }> {
     const normalized = slug.trim().toLowerCase();
-    const product = await ProductModel.findOne({ slug: normalized, status: 'ACTIVE' }).collation({
+    const product = await ProductModel.findOne({ slug: normalized, status: 'ACTIVE', publishedAt: { $ne: null } }).collation({
       locale: 'en',
       strength: 2,
     });
@@ -525,6 +528,7 @@ export class ProductService {
       const activeVariants = await ProductVariantModel.find({
         productId: product._id,
         status: 'ACTIVE',
+        publishedAt: { $ne: null },
       });
 
       const variantIds = activeVariants.map((v) => v._id);
@@ -806,8 +810,8 @@ export class ProductService {
   /**
    * Publishes a product (transitions to ACTIVE). Requires CATALOG_PUBLISH.
    */
-  public async publishProduct(id: string, userId: string): Promise<IProductDocument> {
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId)) {
+  public async publishProduct(id: string, userId: string, scheduledExecution?: { expectedAt: Date; now: Date }): Promise<IProductDocument> {
+    if (!Types.ObjectId.isValid(id) || (!scheduledExecution && !Types.ObjectId.isValid(userId))) {
       throw new ProductError('Invalid ID format', 'VALIDATION_ERROR', 400);
     }
 
@@ -816,6 +820,8 @@ export class ProductService {
       if (!product) {
         throw new ProductError(`Product with ID "${id}" not found`, 'PRODUCT_NOT_FOUND', 404);
       }
+      if (scheduledExecution && (!product.scheduledPublishAt || product.scheduledPublishAt.getTime() !== scheduledExecution.expectedAt.getTime() || product.scheduledPublishAt.getTime() > scheduledExecution.now.getTime())) return product;
+      if (product.status === 'ACTIVE' && product.publishedAt) return product;
 
       if (product.status === 'ARCHIVED') {
         throw new ProductError(
@@ -1048,14 +1054,106 @@ export class ProductService {
       }
 
       product.status = 'ACTIVE';
-      product.publishedBy = new Types.ObjectId(userId);
+      const previousSchedule = product.scheduledPublishAt;
+      product.scheduledPublishAt = null;
+      product.scheduledPublishRetryAt = null;
+      if (!scheduledExecution) product.publishedBy = new Types.ObjectId(userId);
       if (product.publishedAt === null) {
-        product.publishedAt = new Date();
+        product.publishedAt = scheduledExecution?.now ?? new Date();
       }
-      product.updatedBy = new Types.ObjectId(userId);
+      if (!scheduledExecution) product.updatedBy = new Types.ObjectId(userId);
 
       await product.save({ session });
+      if (scheduledExecution) {
+        await AuditLogService.recordEvent({
+          action: 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED',
+          actor: { id: 'product-scheduler', type: 'SYSTEM' },
+          target: { entityType: 'PRODUCT', entityId: product._id.toString(), label: product.title },
+          changes: [
+            { field: 'status', oldValue: 'DRAFT', newValue: 'ACTIVE' },
+            { field: 'publishedAt', oldValue: null, newValue: product.publishedAt?.toISOString() ?? null },
+            { field: 'scheduledPublishAt', oldValue: scheduledExecution.expectedAt.toISOString(), newValue: null },
+          ],
+        }, { session });
+      } else if (previousSchedule) {
+        await AuditLogService.recordEvent({
+          action: 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED',
+          actor: { id: userId, type: 'STAFF' },
+          target: { entityType: 'PRODUCT', entityId: product._id.toString(), label: product.title },
+          changes: [{ field: 'scheduledPublishAt', oldValue: previousSchedule.toISOString(), newValue: null }],
+          reason: 'Immediate publication superseded pending schedule',
+        }, { session });
+      }
       logger.info({ productId: product._id.toString() }, 'Product published successfully');
+      return product;
+    });
+  }
+
+  public async publishDueProducts(now = new Date(), batchSize = 20): Promise<number> {
+    const dueProducts = await ProductModel.find({
+      status: 'DRAFT', publishedAt: null, scheduledPublishAt: { $lte: now },
+      $or: [{ scheduledPublishRetryAt: null }, { scheduledPublishRetryAt: { $lte: now } }],
+    }).sort({ scheduledPublishAt: 1 }).limit(batchSize).select('_id updatedBy scheduledPublishAt scheduledPublishAttempts');
+    let completed = 0;
+    for (const candidate of dueProducts) {
+      const expectedAt = candidate.scheduledPublishAt;
+      if (!expectedAt) continue;
+      try {
+        const published = await this.publishProduct(candidate._id.toString(), candidate.updatedBy.toString(), { expectedAt, now });
+        if (published.status === 'ACTIVE' && published.publishedAt) completed++;
+      } catch (error) {
+        const attempts = (candidate.scheduledPublishAttempts ?? 0) + 1;
+        const retryDelay = Math.min(30_000 * (2 ** Math.min(attempts - 1, 7)), 3_600_000);
+        await ProductModel.updateOne(
+          { _id: candidate._id, status: 'DRAFT', scheduledPublishAt: expectedAt },
+          { $set: { scheduledPublishRetryAt: new Date(now.getTime() + retryDelay) }, $inc: { scheduledPublishAttempts: 1 } },
+        );
+        logger.error({ err: error, productId: candidate._id.toString(), attempts }, 'Scheduled publication failed validation or persistence; retry backoff recorded');
+      }
+    }
+    return completed;
+  }
+
+  public async schedulePublication(id: string, scheduledAt: Date, userId: string): Promise<IProductDocument> {
+    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId) || !Number.isFinite(scheduledAt.getTime())) throw new ProductError('Invalid schedule request', 'VALIDATION_ERROR', 400);
+    if (scheduledAt.getTime() <= Date.now()) throw new ProductError('Scheduled publication must be in the future', 'INVALID_SCHEDULE_TIME', 400);
+    return withTransaction(async (session) => {
+      const product = await ProductModel.findOneAndUpdate({ _id: id }, { $inc: { version: 1 } }, { session, new: true });
+      if (!product) throw new ProductError(`Product with ID "${id}" not found`, 'PRODUCT_NOT_FOUND', 404);
+      if (product.status !== 'DRAFT' || product.publishedAt) throw new ProductError('Only unpublished draft products can be scheduled', 'INVALID_PRODUCT_STATE_TRANSITION', 400);
+      const previous = product.scheduledPublishAt;
+      product.scheduledPublishAt = scheduledAt;
+      product.scheduledPublishRetryAt = null;
+      product.scheduledPublishAttempts = 0;
+      product.updatedBy = new Types.ObjectId(userId);
+      await product.save({ session });
+      await AuditLogService.recordEvent({
+        action: previous ? 'PRODUCT_PUBLICATION_SCHEDULE_UPDATED' : 'PRODUCT_PUBLICATION_SCHEDULED',
+        actor: { id: userId, type: 'STAFF' }, target: { entityType: 'PRODUCT', entityId: product._id.toString(), label: product.title },
+        changes: [{ field: 'scheduledPublishAt', oldValue: previous?.toISOString() ?? null, newValue: scheduledAt.toISOString() }],
+      }, { session });
+      return product;
+    });
+  }
+
+  public async cancelPublicationSchedule(id: string, userId: string): Promise<IProductDocument> {
+    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId)) throw new ProductError('Invalid ID format', 'VALIDATION_ERROR', 400);
+    return withTransaction(async (session) => {
+      const product = await ProductModel.findOneAndUpdate({ _id: id }, { $inc: { version: 1 } }, { session, new: true });
+      if (!product) throw new ProductError(`Product with ID "${id}" not found`, 'PRODUCT_NOT_FOUND', 404);
+      if (!product.scheduledPublishAt) return product;
+      if (product.status !== 'DRAFT' || product.publishedAt) throw new ProductError('Only pending schedules can be cancelled', 'INVALID_PRODUCT_STATE_TRANSITION', 400);
+      const previous = product.scheduledPublishAt;
+      product.scheduledPublishAt = null;
+      product.scheduledPublishRetryAt = null;
+      product.scheduledPublishAttempts = 0;
+      product.updatedBy = new Types.ObjectId(userId);
+      await product.save({ session });
+      await AuditLogService.recordEvent({
+        action: 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED', actor: { id: userId, type: 'STAFF' },
+        target: { entityType: 'PRODUCT', entityId: product._id.toString(), label: product.title },
+        changes: [{ field: 'scheduledPublishAt', oldValue: previous.toISOString(), newValue: null }],
+      }, { session });
       return product;
     });
   }
@@ -1083,8 +1181,17 @@ export class ProductService {
       }
 
       product.status = 'INACTIVE';
+      const cancelledSchedule = product.scheduledPublishAt;
+      product.scheduledPublishAt = null;
+      product.scheduledPublishRetryAt = null;
       product.updatedBy = new Types.ObjectId(userId);
       await product.save({ session });
+      if (cancelledSchedule) await AuditLogService.recordEvent({
+        action: 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED', actor: { id: userId, type: 'STAFF' },
+        target: { entityType: 'PRODUCT', entityId: product._id.toString(), label: product.title },
+        changes: [{ field: 'scheduledPublishAt', oldValue: cancelledSchedule.toISOString(), newValue: null }],
+        reason: 'Product deactivated',
+      }, { session });
       logger.info({ productId: product._id.toString() }, 'Product deactivated successfully');
       return product;
     });
@@ -1115,9 +1222,18 @@ export class ProductService {
         return parent; // Idempotent success
       }
 
+      const cancelledSchedule = parent.scheduledPublishAt;
       parent.status = 'ARCHIVED';
+      parent.scheduledPublishAt = null;
+      parent.scheduledPublishRetryAt = null;
       parent.updatedBy = new Types.ObjectId(userId);
       await parent.save({ session });
+      if (cancelledSchedule) await AuditLogService.recordEvent({
+        action: 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED', actor: { id: userId, type: 'STAFF' },
+        target: { entityType: 'PRODUCT', entityId: parent._id.toString(), label: parent.title },
+        changes: [{ field: 'scheduledPublishAt', oldValue: cancelledSchedule.toISOString(), newValue: null }],
+        reason: 'Product archived',
+      }, { session });
 
       // 2. Cascade ARCHIVED status to child variants
       await ProductVariantModel.updateMany(
@@ -1288,11 +1404,19 @@ export class ProductService {
       if (verifiedVariantIds.length > 0) {
         await ProductVariantModel.deleteMany({ _id: { $in: verifiedVariantIds } }).session(session);
         // 5. Release Only Verified Child SKU Reservations
-        await SkuRegistryModel.deleteMany({
-          entityId: { $in: verifiedVariantIds },
-          entityType: 'VARIANT',
-          status: 'RESERVED',
-        }).session(session);
+        const childSkuReservations = await SkuRegistryModel.find(
+          {
+            entityId: { $in: verifiedVariantIds },
+            entityType: 'VARIANT',
+            status: 'RESERVED',
+          },
+          { _id: 1 },
+        ).session(session);
+        if (childSkuReservations.length > 0) {
+          await SkuRegistryModel.deleteMany({
+            _id: { $in: childSkuReservations.map((reservation) => reservation._id) },
+          }).session(session);
+        }
       }
 
       // 6. Delete Parent Document
@@ -1300,15 +1424,27 @@ export class ProductService {
 
       // 7. Release Parent SKU Reservation (for single product)
       if (!parent.hasVariants) {
-        await SkuRegistryModel.deleteOne({
-          entityId: parent._id,
-          entityType: 'PRODUCT',
-          status: 'RESERVED',
-        }).session(session);
+        const parentSkuReservations = await SkuRegistryModel.find(
+          { entityId: parent._id, entityType: 'PRODUCT', status: 'RESERVED' },
+          { _id: 1 },
+        ).session(session);
+        if (parentSkuReservations.length > 0) {
+          await SkuRegistryModel.deleteMany({
+            _id: { $in: parentSkuReservations.map((reservation) => reservation._id) },
+          }).session(session);
+        }
       }
 
       // 8. Decision 43: Delete associated ProductPricing documents (standalone and draft variant records)
-      await ProductPricingModel.deleteMany({ productId: parent._id }).session(session);
+      const draftPricingRecords = await ProductPricingModel.find(
+        { productId: parent._id },
+        { _id: 1 },
+      ).session(session);
+      if (draftPricingRecords.length > 0) {
+        await ProductPricingModel.deleteMany({
+          _id: { $in: draftPricingRecords.map((pricing) => pricing._id) },
+        }).session(session);
+      }
 
       logger.info({ productId: id, slug: parent.slug }, 'Draft product deleted successfully');
     });

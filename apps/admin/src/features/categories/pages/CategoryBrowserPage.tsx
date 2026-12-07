@@ -16,7 +16,6 @@ import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type {
   ICategory,
-  ICategoryDetailsResponse,
   ICategorySubcategoryItem,
   ICategoryTreeItem,
 } from '@thehomez/shared-types';
@@ -25,7 +24,10 @@ import { ApiError } from '../../../services/api-client.js';
 import { useAuth } from '../../../providers/AuthProvider.js';
 import { categoryClient } from '../api/category-client.js';
 import { CategoryTree } from '../components/CategoryTree.js';
-import { CategoryDetails } from '../components/CategoryDetails.js';
+import {
+  CategoryDetails,
+  type CategoryDetailsDisplayResponse,
+} from '../components/CategoryDetails.js';
 import { CategoryFormModal } from '../components/CategoryFormModal.js';
 import { CategoryDeleteModal } from '../components/CategoryDeleteModal.js';
 
@@ -187,7 +189,7 @@ export function CategoryBrowserPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
 
-  const selectedDetails = useMemo<ICategoryDetailsResponse | null>(() => {
+  const selectedDetails = useMemo<CategoryDetailsDisplayResponse | null>(() => {
     if (!selectedDetailId) return null;
     const item = categoryById.get(selectedDetailId);
     if (!item) return null;
@@ -206,8 +208,6 @@ export function CategoryBrowserPage() {
           isActive: rootItem.isActive,
           iconUrl: rootItem.iconUrl,
           imageUrl: rootItem.imageUrl,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
         },
         subcategories: rootItem.subcategories,
         parent: null,
@@ -227,8 +227,6 @@ export function CategoryBrowserPage() {
           isActive: subItem.isActive,
           iconUrl: subItem.iconUrl,
           imageUrl: subItem.imageUrl,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
         },
         subcategories: [],
         parent: parentRoot
@@ -241,8 +239,6 @@ export function CategoryBrowserPage() {
               level: 0,
               displayOrder: parentRoot.displayOrder,
               isActive: parentRoot.isActive,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
             }
           : null,
       };
@@ -425,8 +421,14 @@ export function CategoryBrowserPage() {
                   `/catalogue/categories/${encodeURIComponent(selectedDetails.category.slug)}${includeInactive ? '?includeInactive=true' : ''}`,
                 )
               }
-              onEdit={() => handleOpenEdit(selectedDetails.category)}
-              onDelete={() => handleOpenDelete(selectedDetails.category)}
+              onEdit={() => {
+                const item = categoryById.get(selectedDetails.category.id);
+                if (item) handleOpenEdit(item);
+              }}
+              onDelete={() => {
+                const item = categoryById.get(selectedDetails.category.id);
+                if (item) handleOpenDelete(item);
+              }}
               onAddSubcategory={() => {
                 const rootItem = categories.find((r) => r.id === selectedDetails.category.id);
                 if (rootItem) handleOpenAddSubcategory(rootItem);

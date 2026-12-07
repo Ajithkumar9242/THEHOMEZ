@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, Empty, Skeleton, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Empty, Skeleton, Space, Tag, Typography, Input, message } from 'antd';
 import {
   ArrowLeftOutlined,
   AppstoreOutlined,
@@ -7,7 +7,7 @@ import {
   EditOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
-import { PermissionCode, type IProduct, type IProductVariant } from '@thehomez/shared-types';
+import { PermissionCode, type IProduct, type IProductVariant, istLocalDateTimeToUtc, utcToIstLocalDateTime, PRODUCT_SCHEDULING_TIME_ZONE } from '@thehomez/shared-types';
 import { useAuth } from '../../../providers/AuthProvider.js';
 import { productClient } from '../api/product-client.js';
 import { variantClient } from '../api/variant-client.js';
@@ -35,6 +35,8 @@ export function ProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [scheduleInput, setScheduleInput] = useState('');
+  const [scheduleSaving, setScheduleSaving] = useState(false);
 
   // Management UI State
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -50,6 +52,7 @@ export function ProductDetailPage() {
       .then((result) => {
         if (!controller.signal.aborted) {
           setProduct(result);
+          setScheduleInput(result.scheduledPublishAt ? utcToIstLocalDateTime(result.scheduledPublishAt) : '');
           if (result.hasVariants) {
             setVariantsLoading(true);
             void variantClient
@@ -232,6 +235,28 @@ export function ProductDetailPage() {
             </Card>
           )}
           <ProductDetails product={product} categories={categories} units={units} />
+          {canPublish && product.status === 'DRAFT' && product.publishedAt === null && (
+            <Card title={`Scheduled publication (${PRODUCT_SCHEDULING_TIME_ZONE})`}>
+              <Space wrap>
+                <Input type="datetime-local" value={scheduleInput} onChange={(event) => setScheduleInput(event.target.value)} aria-label="Scheduled publication date and time" />
+                <Button loading={scheduleSaving} disabled={!scheduleInput} onClick={async () => {
+                  try {
+                    setScheduleSaving(true);
+                    const date = istLocalDateTimeToUtc(scheduleInput);
+                    const updated = await productClient.schedulePublication(product.id, date.toISOString());
+                    setProduct(updated); setScheduleInput(updated.scheduledPublishAt ? utcToIstLocalDateTime(updated.scheduledPublishAt) : '');
+                    message.success('Publication schedule saved');
+                  } catch (error) { message.error(error instanceof Error ? error.message : 'Unable to save schedule'); }
+                  finally { setScheduleSaving(false); }
+                }}>{product.scheduledPublishAt ? 'Update schedule' : 'Schedule publication'}</Button>
+                {product.scheduledPublishAt && <Button danger loading={scheduleSaving} onClick={async () => {
+                  try { setScheduleSaving(true); const updated = await productClient.cancelPublicationSchedule(product.id); setProduct(updated); setScheduleInput(''); message.success('Publication schedule cancelled'); }
+                  catch (error) { message.error(error instanceof Error ? error.message : 'Unable to cancel schedule'); }
+                  finally { setScheduleSaving(false); }
+                }}>Cancel schedule</Button>}
+              </Space>
+            </Card>
+          )}
           <ProductFormDrawer
             open={drawerOpen}
             mode="edit"

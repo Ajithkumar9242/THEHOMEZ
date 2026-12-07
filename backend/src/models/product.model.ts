@@ -28,6 +28,9 @@ export interface IProductDocument extends Document {
   stepIncrement?: string | null;
   publishedBy?: mongoose.Types.ObjectId | null;
   publishedAt: Date | null;
+  scheduledPublishAt?: Date | null;
+  scheduledPublishAttempts?: number;
+  scheduledPublishRetryAt?: Date | null;
   createdBy: mongoose.Types.ObjectId;
   updatedBy: mongoose.Types.ObjectId;
   version: number;
@@ -161,6 +164,9 @@ const productSchema = new Schema<IProductDocument>(
       type: Date,
       default: null,
     },
+    scheduledPublishAt: { type: Date, default: null },
+    scheduledPublishAttempts: { type: Number, default: 0, min: 0 },
+    scheduledPublishRetryAt: { type: Date, default: null },
     createdBy: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -230,6 +236,7 @@ productSchema.index(
 );
 
 productSchema.index({ unitCode: 1 }, { name: 'unitCode_1' });
+productSchema.index({ status: 1, scheduledPublishAt: 1, scheduledPublishRetryAt: 1 }, { name: 'due_product_publications' });
 
 export const ProductModel: Model<IProductDocument> =
   mongoose.models.Product || mongoose.model<IProductDocument>('Product', productSchema);

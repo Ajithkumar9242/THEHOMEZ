@@ -14,6 +14,8 @@ export interface QuarantineDirective {
   reasonCode: QuarantineReasonCode;
   failureCategory: string;
   diagnostics: Record<string, AuditScalarValue>;
+  /** Optional safe partial event used only for read-only canonical comparison diagnostics. */
+  comparisonEvent?: RecordAuditEventInput;
 }
 
 export interface MappedEventDirective {

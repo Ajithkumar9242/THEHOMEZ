@@ -347,7 +347,8 @@ describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', 
     }
   });
 
-  it('8. verifyCanonicalEquivalence enforces exact BSON millisecond timestamp and field equality', () => {
+  it('8. provenance comparison reports complete, partial, different, and uncomparable outcomes', () => {
+    const srcId = new Types.ObjectId();
     const expected = {
       action: 'PARTNER_STATUS_CHANGED' as const,
       actor: { id: staffId.toHexString(), type: 'STAFF' as const, email: 'ops@thehomez.in' },
@@ -355,6 +356,8 @@ describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', 
       changes: [{ field: 'status', oldValue: 'PENDING_VERIFICATION', newValue: 'ACTIVE' }],
       metadata: { staffEmail: 'ops@thehomez.in' },
       timestamp: exactTs,
+      reason: 'approved transition',
+      source: { collection: 'partner_audit_logs' as const, id: srcId.toHexString() },
     };
 
     const exactMatch = verifyCanonicalEquivalence(
@@ -365,10 +368,15 @@ describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', 
         changes: [{ field: 'status', oldValue: 'PENDING_VERIFICATION', newValue: 'ACTIVE' }],
         metadata: { staffEmail: 'ops@thehomez.in' },
         timestamp: new Date(exactTs.getTime()),
+        reason: 'approved transition',
+        source: { collection: 'partner_audit_logs', id: srcId.toHexString() },
       } as any,
       expected,
     );
-    expect(exactMatch.match).toBe(true);
+    expect(exactMatch.outcome).toBe('UNKNOWN'); // absent historical role/context remains unknown
+    expect(exactMatch.diagnostic).toBe('PARTIAL_EQUIVALENCE');
+    expect(exactMatch.diffFields).toEqual([]);
+    expect(exactMatch.unknownFields).toContain('actor.role');
 
     // 1ms difference must NOT be tolerated
     const oneMsDiff = verifyCanonicalEquivalence(
@@ -378,8 +386,80 @@ describe('AUD-4C Stage B: Historical Audit Migration Adapters & Safety Guards', 
       } as any,
       expected,
     );
-    expect(oneMsDiff.match).toBe(false);
+    expect(oneMsDiff.outcome).toBe('DIFFERENT');
     expect(oneMsDiff.diffFields).toContain('timestamp');
+  });
+
+  it('compares only source-supported values and validates provenance without comparing labels', () => {
+    const srcId = new Types.ObjectId();
+    const expected = {
+      action: 'ORDER_STATUS_UPDATED' as const,
+      actor: { id: staffId.toHexString(), type: 'STAFF' as const, role: 'OPS_MANAGER' },
+      target: { entityType: 'ORDER' as const, entityId: partnerId.toHexString(), label: 'new display label' },
+      changes: [{ field: 'status', oldValue: 'OPEN', newValue: 'CLOSED' }],
+      metadata: { ipAddress: 'redacted', userAgent: 'redacted' },
+      reason: 'same reason', timestamp: exactTs,
+      source: { collection: 'order_audit_logs' as const, id: srcId.toHexString() },
+    };
+    const canonical = {
+      action: expected.action, actor: { ...expected.actor, email: 'canonical-only@example.invalid' },
+      target: { ...expected.target, label: 'old display label' }, changes: [...expected.changes,
+        { field: 'paymentStatus', oldValue: 'PENDING', newValue: 'PAID' }],
+      metadata: expected.metadata, reason: expected.reason, timestamp: exactTs,
+      source: expected.source,
+    } as any;
+    const partial = verifyCanonicalEquivalence(canonical, expected);
+    expect(partial.outcome).toBe('UNKNOWN');
+    expect(partial.diagnostic).toBe('PARTIAL_EQUIVALENCE');
+    expect(partial.diffFields).toEqual([]);
+    expect(partial.unknownFields).toContain('changes.additionalCanonicalFields');
+
+    const mismatch = verifyCanonicalEquivalence({ ...canonical, actor: { ...canonical.actor, role: 'SUPPORT' } }, expected);
+    expect(mismatch.outcome).toBe('DIFFERENT');
+    expect(mismatch.diffFields).toContain('actor.role');
+    const wrongSource = verifyCanonicalEquivalence({ ...canonical, source: { ...expected.source, id: partnerId.toHexString() } }, expected);
+    expect(wrongSource.diffFields).toContain('source');
+
+    const completeExpected = {
+      ...expected,
+      actor: { ...expected.actor, email: 'ops@example.invalid' },
+    };
+    const complete = verifyCanonicalEquivalence({
+      ...completeExpected,
+      target: { ...completeExpected.target, label: 'different but display-only' },
+    } as any, completeExpected);
+    expect(complete.outcome).toBe('EQUAL');
+    expect(complete.diagnostic).toBe('COMPLETE_EQUIVALENCE');
+  });
+
+  it('treats absent actor email as unknown, compares populated email and reason, and preserves explicit null distinctions', () => {
+    const srcId = new Types.ObjectId();
+    const expected = {
+      action: 'PARTNER_STATUS_CHANGED' as const,
+      actor: { id: staffId.toHexString(), type: 'STAFF' as const },
+      target: { entityType: 'PARTNER' as const, entityId: partnerId.toHexString() },
+      changes: [{ field: 'status', oldValue: null, newValue: 'ACTIVE' }],
+      metadata: {}, timestamp: exactTs, reason: 'source reason',
+      source: { collection: 'partner_audit_logs' as const, id: srcId.toHexString() },
+    };
+    const base = { ...expected, actor: { ...expected.actor, email: 'staff@example.invalid' }, source: expected.source } as any;
+    const absentEmail = verifyCanonicalEquivalence(base, expected);
+    expect(absentEmail.outcome).toBe('UNKNOWN');
+    expect(absentEmail.diffFields).not.toContain('actor.email');
+    const metadataAbsentVsNull = verifyCanonicalEquivalence(
+      { ...base, metadata: { staffEmail: null, ipAddress: null } },
+      { ...expected, metadata: { staffEmail: null } },
+    );
+    expect(metadataAbsentVsNull.outcome).toBe('UNKNOWN');
+    expect(metadataAbsentVsNull.diffFields).not.toContain('metadata.staffEmail');
+    expect(metadataAbsentVsNull.unknownFields).toContain('metadata.ipAddress');
+    const noSourceIdentity = verifyCanonicalEquivalence({ ...base, source: undefined }, { ...expected, source: undefined } as any);
+    expect(noSourceIdentity.outcome).toBe('UNKNOWN');
+    expect(noSourceIdentity.diagnostic).toBe('UNCOMPARABLE_EVENT');
+    const differentReason = verifyCanonicalEquivalence({ ...base, reason: 'different source reason' }, expected);
+    expect(differentReason.diffFields).toContain('reason');
+    const nullMismatch = verifyCanonicalEquivalence({ ...base, changes: [{ field: 'status', oldValue: 'PENDING', newValue: 'ACTIVE' }] }, expected);
+    expect(nullMismatch.diffFields).toContain('changes.status');
   });
 
   it('9. HistoricalAuditMigrationEngine blocks unauthorized or production execution by default', async () => {

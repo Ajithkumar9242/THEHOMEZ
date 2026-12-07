@@ -3,6 +3,21 @@ import type { IApiResponse, IProduct } from '@thehomez/shared-types';
 import { productService, ProductService } from '../services/catalog/product.service.js';
 
 export class ProductController {
+  public async schedulePublication(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const product = await productService.schedulePublication(String(req.params.id), new Date(req.body.scheduledPublishAt), req.user?.id as string);
+      const response: IApiResponse<{ product: IProduct }> = { success: true, data: { product: ProductService.toProductDto(product) } };
+      res.status(200).json(response);
+    } catch (err) { next(err); }
+  }
+
+  public async cancelPublicationSchedule(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const product = await productService.cancelPublicationSchedule(String(req.params.id), req.user?.id as string);
+      const response: IApiResponse<{ product: IProduct }> = { success: true, data: { product: ProductService.toProductDto(product) } };
+      res.status(200).json(response);
+    } catch (err) { next(err); }
+  }
   /**
    * Admin: Create a new product.
    */

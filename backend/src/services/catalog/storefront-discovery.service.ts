@@ -135,6 +135,7 @@ export class StorefrontDiscoveryService {
     const product = await ProductModel.findOne({
       slug: normalizedSlug,
       status: 'ACTIVE',
+      publishedAt: { $ne: null },
     }).collation({ locale: 'en', strength: 2 });
 
     if (!product) {
@@ -177,6 +178,7 @@ export class StorefrontDiscoveryService {
       const variants = await ProductVariantModel.find({
         productId: product._id,
         status: 'ACTIVE',
+        publishedAt: { $ne: null },
       });
 
       if (variants.length === 0) {
@@ -426,6 +428,7 @@ export class StorefrontDiscoveryService {
     // -----------------------------------------------------------------------
     const productFilter: FilterQuery<IProductDocument> = {
       status: 'ACTIVE',
+      publishedAt: { $ne: null },
       categoryId: filterRootId || { $in: activeRootIds },
       subcategoryId: filterSubId || { $in: activeSubIds },
     };
@@ -462,6 +465,7 @@ export class StorefrontDiscoveryService {
       childVariants = await ProductVariantModel.find({
         productId: { $in: multiVariantParentIds },
         status: 'ACTIVE',
+        publishedAt: { $ne: null },
       });
     }
 

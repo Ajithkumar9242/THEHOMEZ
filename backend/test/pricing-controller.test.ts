@@ -14,6 +14,7 @@ import { RoleModel } from '../src/models/role.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
 import { UserType, UserStatus, PermissionCode } from '@thehomez/shared-types';
+import { cleanupStaffTestSessions, createStaffTestSession } from './helpers/staff-test-session.js';
 
 describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Router & Security Integration', () => {
   let app: Application;
@@ -59,6 +60,7 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
   const createdUserIds: mongoose.Types.ObjectId[] = [];
   const createdPricingIds: mongoose.Types.ObjectId[] = [];
   const createdVariantIds: mongoose.Types.ObjectId[] = [];
+  const createdStaffSessionIds: string[] = [];
 
   beforeAll(async () => {
     try {
@@ -120,7 +122,9 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
         roles: ['CTRL_TEST_PRICING_ADMIN'],
       });
       createdUserIds.push(pricingAdminUser._id);
-      pricingAdminToken = tokenService.signAccessToken(pricingAdminUser);
+      const adminSession = await createStaffTestSession(tokenService, pricingAdminUser);
+      createdStaffSessionIds.push(adminSession.sessionId);
+      pricingAdminToken = adminSession.accessToken;
 
       pricingViewerUser = await UserModel.create({
         phone: '+919888000002',
@@ -130,7 +134,9 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
         roles: ['CTRL_TEST_PRICING_VIEWER'],
       });
       createdUserIds.push(pricingViewerUser._id);
-      pricingViewerToken = tokenService.signAccessToken(pricingViewerUser);
+      const viewerSession = await createStaffTestSession(tokenService, pricingViewerUser);
+      createdStaffSessionIds.push(viewerSession.sessionId);
+      pricingViewerToken = viewerSession.accessToken;
 
       noPricingStaffUser = await UserModel.create({
         phone: '+919888000003',
@@ -140,7 +146,9 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
         roles: ['CTRL_TEST_NO_PRICING'],
       });
       createdUserIds.push(noPricingStaffUser._id);
-      noPricingStaffToken = tokenService.signAccessToken(noPricingStaffUser);
+      const noPricingSession = await createStaffTestSession(tokenService, noPricingStaffUser);
+      createdStaffSessionIds.push(noPricingSession.sessionId);
+      noPricingStaffToken = noPricingSession.accessToken;
 
       b2cCustomerUser = await UserModel.create({
         phone: '+919888000004',
@@ -186,6 +194,10 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
 
   async function cleanTestFixtures(includeSuiteUsersAndRoles = false) {
     if (!isDbConnected) return;
+
+    if (includeSuiteUsersAndRoles) {
+      await cleanupStaffTestSessions(createdStaffSessionIds.splice(0));
+    }
 
     if (createdPricingIds.length > 0) {
       const pIds = [...createdPricingIds];
@@ -882,14 +894,14 @@ describe('Milestone 4 Step 5: Substep 5.6 — Pricing Controllers, Express Route
       expect(res.body.error.code).toBe('FORBIDDEN');
     });
 
-    it('partner token on PUT /products/:id/pricing returns 403 FORBIDDEN', async () => {
+    it('partner token on PUT /products/:id/pricing is rejected by the staff-only boundary', async () => {
       const res = await request(app)
         .put(`/api/v1/products/${standaloneProduct._id}/pricing`)
         .set('Authorization', `Bearer ${partnerToken}`)
         .send({ b2cPricePaise: 38000, changeReason: 'Partner mutation attempt' });
 
       expect(res.status).toBe(403);
-      expect(res.body.error.code).toBe('FORBIDDEN');
+      expect(res.body.error.code).toBe('PARTNER_CONTEXT_REQUIRED');
     });
 
     it('staff user lacking PRICING_WRITE permission returns 403 FORBIDDEN on PUT /pricing', async () => {

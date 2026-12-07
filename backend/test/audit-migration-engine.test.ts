@@ -143,15 +143,21 @@ describe('AUD-4C Stage B: Historical Audit Migration Engine Replica-Set Tests', 
     ]);
     createdPartnerAuditIds.push(doc1!._id, doc2!._id);
 
-    // Pre-seed doc1 canonically (matching) -> should be skipped as ALREADY_CANONICAL_MATCH
+    // Pre-seed doc1 without historical role/context fields. The new policy must report
+    // UNKNOWN and stop rather than treating incomplete evidence as an idempotent match.
     await AuditLogModel.create({
       timestamp: t1,
       action: 'PARTNER_STATUS_CHANGED',
       actor: { id: staffId.toHexString(), type: 'STAFF', email: null },
       target: { entityType: 'PARTNER', entityId: partnerId.toHexString() },
       changes: [{ field: 'status', oldValue: 'PENDING_VERIFICATION', newValue: 'ACTIVE' }],
+      reason: `Migration test doc1 ${runSeed}`,
       source: { collection: 'partner_audit_logs', id: doc1!._id.toHexString() },
     });
+    const doc2Mapped = partnerAuditSourceAdapter.mapItem(doc2!)[0]!;
+    if (doc2Mapped.status === 'MAPPED') {
+      await AuditLogModel.create({ ...doc2Mapped.event, source: { collection: 'partner_audit_logs', id: doc2!._id.toHexString() } });
+    }
 
     const scopedAdapter = {
       sourceCollection: 'partner_audit_logs' as const,
@@ -184,13 +190,17 @@ describe('AUD-4C Stage B: Historical Audit Migration Engine Replica-Set Tests', 
     const cp = await AuditMigrationCheckpointModel.findOne({ runId: `run-pa-${runSeed}-1` }).lean();
     if (cp) createdCheckpointIds.push(cp._id);
 
-    expect(result.status).toBe('COMPLETED');
-    expect(result.skippedDuplicateCount).toBe(1);
-    expect(result.migratedCount).toBe(1);
+    expect(result.status).toBe('HALTED_ANOMALY');
+    expect(result.skippedDuplicateCount).toBe(0);
+    expect(result.migratedCount).toBe(0);
 
     // Now test PROVENANCE_INTEGRITY_ANOMALY: tamper doc2's mapped timestamp vs existing canonical record
     const anomalyAdapter = {
       ...scopedAdapter,
+      async fetchBatch(cursor: any, batchSize: number, cutoff: Date) {
+        if (cursor.id) return { items: [], nextCursor: cursor };
+        return { items: [doc2!], nextCursor: { timestamp: doc2!.createdAt, id: doc2!._id.toHexString() } };
+      },
       mapItem: (d: any) => {
         const mapped = partnerAuditSourceAdapter.mapItem(d);
         if (d._id.equals(doc2!._id) && mapped[0]?.status === 'MAPPED') {
@@ -220,6 +230,11 @@ describe('AUD-4C Stage B: Historical Audit Migration Engine Replica-Set Tests', 
       reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
     }).lean();
     if (qAnomaly) createdQuarantineIds.push(qAnomaly._id);
+    const qIncomplete = await AuditMigrationQuarantineModel.findOne({
+      sourceCollection: 'partner_audit_logs', sourceId: doc1!._id.toHexString(),
+      reasonCode: 'PROVENANCE_INTEGRITY_ANOMALY',
+    }).lean();
+    if (qIncomplete) createdQuarantineIds.push(qIncomplete._id);
 
     expect(anomalyRes.status).toBe('HALTED_ANOMALY');
     expect(anomalyRes.anomalyCount).toBe(1);

@@ -71,6 +71,12 @@ const modules: AdminModuleItem[] = [
   },
   { key: '/customers', label: 'Customers', icon: <TeamOutlined />, group: 'Operations' },
   { key: '/orders', label: 'Orders', icon: <FileSearchOutlined />, group: 'Governance' },
+  {
+    key: '/settings/roles',
+    label: 'Role Catalogue',
+    icon: <SafetyCertificateOutlined />,
+    group: 'Governance',
+  },
   { key: '/finance', label: 'Finance', icon: <BankOutlined />, group: 'Governance' },
   { key: '/settlements', label: 'Settlements', icon: <PayCircleOutlined />, group: 'Governance' },
   { key: '/support', label: 'Support', icon: <MessageOutlined />, group: 'Governance' },
@@ -114,7 +120,8 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       (item.key === '/partners' &&
         (location.pathname === '/partners' || location.pathname.startsWith('/partners/'))) ||
       (item.key === '/orders' &&
-        (location.pathname === '/orders' || location.pathname.startsWith('/orders/'))),
+        (location.pathname === '/orders' || location.pathname.startsWith('/orders/'))) ||
+      (item.key === '/settings/roles' && location.pathname.startsWith('/settings/roles')),
   );
 
   const breadcrumbItems = useMemo(
@@ -175,6 +182,9 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         user?.permissions.includes(PermissionCode.RBAC_MANAGE)
       );
     }
+    if (item.key === '/settings/roles') {
+      return user?.permissions.includes(PermissionCode.RBAC_MANAGE);
+    }
     return false;
   });
 
@@ -188,7 +198,8 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       key === '/customers' ||
       key === '/partners' ||
       key === '/partner-applications' ||
-      key === '/orders',
+      key === '/orders' ||
+      key === '/settings/roles',
     );
 
   const handleNavClick = (key: string) => {

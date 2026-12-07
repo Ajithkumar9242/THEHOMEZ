@@ -53,6 +53,10 @@ export const APPROVED_AUDIT_ACTIONS: readonly AuditAction[] = [
   // Service Area & Logistics Configuration (AUD-5 Planned)
   'SERVICE_AREA_ACTIVATED',
   'SERVICE_AREA_DEACTIVATED',
+  'PRODUCT_PUBLICATION_SCHEDULED',
+  'PRODUCT_PUBLICATION_SCHEDULE_UPDATED',
+  'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED',
+  'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED',
 ] as const;
 
 export const APPROVED_ENTITY_TYPES: readonly AuditEntityType[] = [
@@ -65,6 +69,7 @@ export const APPROVED_ENTITY_TYPES: readonly AuditEntityType[] = [
   'PARTNER_AVAILABILITY',
   'SERVICE_AREA',
   'SYSTEM_STORAGE',
+  'PRODUCT',
 ] as const;
 
 export const APPROVED_ACTOR_TYPES: readonly AuditActorType[] = [

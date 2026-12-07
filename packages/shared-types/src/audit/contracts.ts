@@ -55,7 +55,11 @@ export type AuditAction =
   | 'PARTNER_AVAILABILITY_UPDATED'
   // Service Area & Logistics Configuration (AUD-5 Planned)
   | 'SERVICE_AREA_ACTIVATED'
-  | 'SERVICE_AREA_DEACTIVATED';
+  | 'SERVICE_AREA_DEACTIVATED'
+  | 'PRODUCT_PUBLICATION_SCHEDULED'
+  | 'PRODUCT_PUBLICATION_SCHEDULE_UPDATED'
+  | 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED'
+  | 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED';
 
 /**
  * Entity domain classifications participating in the centralized audit ledger.
@@ -69,7 +73,8 @@ export type AuditEntityType =
   | 'PRICING'
   | 'PARTNER_AVAILABILITY'
   | 'SERVICE_AREA'
-  | 'SYSTEM_STORAGE';
+  | 'SYSTEM_STORAGE'
+  | 'PRODUCT';
 
 /**
  * Actor classifications distinguishing human staff, external partners, customers, and autonomous system tasks.

@@ -6,11 +6,25 @@ import {
   ExportOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
-import type { ICategoryDetailsResponse, ICategorySubcategoryItem } from '@thehomez/shared-types';
+import type {
+  ICategory,
+  ICategoryDetailsResponse,
+  ICategorySubcategoryItem,
+} from '@thehomez/shared-types';
 import { CategoryStatus } from './CategoryStatus.js';
 
+type CategoryDetailsDisplay = Omit<ICategory, 'createdAt' | 'updatedAt'> &
+  Partial<Pick<ICategory, 'createdAt' | 'updatedAt'>>;
+export type CategoryDetailsDisplayResponse = Omit<
+  ICategoryDetailsResponse,
+  'category' | 'parent'
+> & {
+  category: CategoryDetailsDisplay;
+  parent?: CategoryDetailsDisplay | null;
+};
+
 export interface CategoryDetailsProps {
-  details: ICategoryDetailsResponse | null;
+  details: CategoryDetailsDisplayResponse | null;
   canWrite?: boolean;
   onEdit?: () => void;
   onDelete?: () => void;
@@ -101,12 +115,16 @@ export function CategoryDetails({
         <Descriptions.Item label="Description" span={2}>
           {category.description || 'No description provided'}
         </Descriptions.Item>
-        <Descriptions.Item label="Created">
-          {new Date(category.createdAt).toLocaleString()}
-        </Descriptions.Item>
-        <Descriptions.Item label="Last updated">
-          {new Date(category.updatedAt).toLocaleString()}
-        </Descriptions.Item>
+        {category.createdAt ? (
+          <Descriptions.Item label="Created">
+            {new Date(category.createdAt).toLocaleString()}
+          </Descriptions.Item>
+        ) : null}
+        {category.updatedAt ? (
+          <Descriptions.Item label="Last updated">
+            {new Date(category.updatedAt).toLocaleString()}
+          </Descriptions.Item>
+        ) : null}
       </Descriptions>
       {category.level === 0 && (
         <section className="detail-children" aria-label="Child categories">

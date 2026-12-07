@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import type { AuditProvenanceSourceCollection } from '@thehomez/shared-types';
 import { AuditLogModel } from '../../../models/audit-log.model.js';
-import { verifyCanonicalEquivalence } from './provenance-verifier.js';
+import { verifyCanonicalEquivalence, type ProvenanceComparisonDiagnostic } from './provenance-verifier.js';
 import { DEFAULT_ADAPTERS } from './adapter-registry.js';
 import type { AdapterItemOutcome, IHistoricalAuditSourceAdapter, SourceCursor } from './types.js';
 
@@ -13,6 +13,9 @@ export const DRY_RUN_CLASSIFICATIONS = [
   'DUPLICATE_SOURCE_IDENTITY',
 ] as const;
 export type DryRunClassification = (typeof DRY_RUN_CLASSIFICATIONS)[number];
+export const COMPARISON_DIAGNOSTICS: readonly ProvenanceComparisonDiagnostic[] = [
+  'COMPLETE_EQUIVALENCE', 'PARTIAL_EQUIVALENCE', 'COMPARABLE_FIELD_MISMATCH', 'UNCOMPARABLE_EVENT',
+];
 
 export interface DryRunSourceReport {
   sourceCollection: AuditProvenanceSourceCollection;
@@ -26,6 +29,11 @@ export interface DryRunSourceReport {
   unresolvedActorCount: number;
   canonicalProvenanceMatchCount: number;
   canonicalProvenanceMismatchCount: number;
+  canonicalEquivalenceDiagnostics: Record<ProvenanceComparisonDiagnostic, number>;
+  /** Number of quarantined events whose canonical counterpart has a comparable mismatch. */
+  canonicalProvenanceMismatchAlsoPresent: number;
+  /** Quarantined counterparts found but lacking enough safe data to compare. */
+  canonicalProvenanceNotComparableAlsoPresent: number;
   configuredBatchSize: number;
   batchesProcessed: number;
   maxBatchItemCount: number;
@@ -63,6 +71,10 @@ const EMPTY_CLASSIFICATIONS = (): Record<DryRunClassification, number> => ({
   QUARANTINE_REQUIRED: 0,
   DUPLICATE_SOURCE_IDENTITY: 0,
 });
+const EMPTY_COMPARISON_DIAGNOSTICS = (): Record<ProvenanceComparisonDiagnostic, number> => ({
+  COMPLETE_EQUIVALENCE: 0, PARTIAL_EQUIVALENCE: 0,
+  COMPARABLE_FIELD_MISMATCH: 0, UNCOMPARABLE_EVENT: 0,
+});
 
 function eventTimestamps(item: unknown, source: AuditProvenanceSourceCollection): Array<Date | null> {
   const doc = item as Record<string, unknown>;
@@ -85,6 +97,8 @@ function makeSourceReport(sourceCollection: AuditProvenanceSourceCollection, cut
     latestValidEventTimestamp: null, missingNullInvalidTimestampCount: 0,
     unsupportedActionCount: 0, unresolvedActorCount: 0,
     canonicalProvenanceMatchCount: 0, canonicalProvenanceMismatchCount: 0,
+    canonicalEquivalenceDiagnostics: EMPTY_COMPARISON_DIAGNOSTICS(),
+    canonicalProvenanceMismatchAlsoPresent: 0, canonicalProvenanceNotComparableAlsoPresent: 0,
     configuredBatchSize: batchSize, batchesProcessed: 0, maxBatchItemCount: 0,
     paginationComplete: false,
   };
@@ -133,12 +147,16 @@ export class HistoricalAuditDryRunService {
       unresolvedActorCount: sources.reduce((n, s) => n + s.unresolvedActorCount, 0),
       canonicalProvenanceMatchCount: sources.reduce((n, s) => n + s.canonicalProvenanceMatchCount, 0),
       canonicalProvenanceMismatchCount: sources.reduce((n, s) => n + s.canonicalProvenanceMismatchCount, 0),
+      canonicalEquivalenceDiagnostics: EMPTY_COMPARISON_DIAGNOSTICS(),
+      canonicalProvenanceMismatchAlsoPresent: sources.reduce((n, s) => n + s.canonicalProvenanceMismatchAlsoPresent, 0),
+      canonicalProvenanceNotComparableAlsoPresent: sources.reduce((n, s) => n + s.canonicalProvenanceNotComparableAlsoPresent, 0),
       batchesProcessed: sources.reduce((n, s) => n + s.batchesProcessed, 0),
       maxBatchItemCount: Math.max(0, ...sources.map((s) => s.maxBatchItemCount)),
       paginationComplete: sources.every((s) => s.paginationComplete),
     };
     for (const source of sources) {
       for (const classification of DRY_RUN_CLASSIFICATIONS) aggregate.classifications[classification] += source.classifications[classification];
+      for (const diagnostic of COMPARISON_DIAGNOSTICS) aggregate.canonicalEquivalenceDiagnostics[diagnostic] += source.canonicalEquivalenceDiagnostics[diagnostic];
       if (source.earliestValidEventTimestamp && (!aggregate.earliestValidEventTimestamp || source.earliestValidEventTimestamp < aggregate.earliestValidEventTimestamp)) aggregate.earliestValidEventTimestamp = source.earliestValidEventTimestamp;
       if (source.latestValidEventTimestamp && (!aggregate.latestValidEventTimestamp || source.latestValidEventTimestamp > aggregate.latestValidEventTimestamp)) aggregate.latestValidEventTimestamp = source.latestValidEventTimestamp;
     }
@@ -172,15 +190,30 @@ export class HistoricalAuditDryRunService {
           seen.add(identity);
           let classification: DryRunClassification;
           if (repeated) classification = 'DUPLICATE_SOURCE_IDENTITY';
-          else if (outcome.status === 'QUARANTINE') classification = 'QUARANTINE_REQUIRED';
-          else {
+          else if (outcome.status === 'QUARANTINE') {
+            classification = 'QUARANTINE_REQUIRED';
             const canonical = await AuditLogModel.findOne({ 'source.collection': outcome.sourceCollection, 'source.id': outcome.sourceId })
-              .select({ action: 1, timestamp: 1, actor: 1, target: 1, changes: 1, metadata: 1 }).lean();
+              .select({ action: 1, timestamp: 1, actor: 1, target: 1, changes: 1, metadata: 1, reason: 1, source: 1 }).lean();
+            if (canonical) {
+              if (!outcome.comparisonEvent) {
+                report.canonicalProvenanceNotComparableAlsoPresent++;
+                report.canonicalEquivalenceDiagnostics.UNCOMPARABLE_EVENT++;
+              } else {
+                const comparison = verifyCanonicalEquivalence(canonical as any, outcome.comparisonEvent);
+                report.canonicalEquivalenceDiagnostics[comparison.diagnostic]++;
+                if (comparison.outcome === 'DIFFERENT') report.canonicalProvenanceMismatchAlsoPresent++;
+                else if (comparison.outcome === 'UNKNOWN') report.canonicalProvenanceNotComparableAlsoPresent++;
+              }
+            }
+          } else {
+            const canonical = await AuditLogModel.findOne({ 'source.collection': outcome.sourceCollection, 'source.id': outcome.sourceId })
+              .select({ action: 1, timestamp: 1, actor: 1, target: 1, changes: 1, metadata: 1, reason: 1, source: 1 }).lean();
             if (canonical) {
               const comparison = verifyCanonicalEquivalence(canonical as any, outcome.event);
-              classification = comparison.match ? 'ALREADY_CANONICAL_MATCH' : 'PROVENANCE_INTEGRITY_ANOMALY';
-              if (comparison.match) report.canonicalProvenanceMatchCount++;
-              else report.canonicalProvenanceMismatchCount++;
+              report.canonicalEquivalenceDiagnostics[comparison.diagnostic]++;
+              classification = comparison.outcome === 'EQUAL' ? 'ALREADY_CANONICAL_MATCH' : 'PROVENANCE_INTEGRITY_ANOMALY';
+              if (comparison.outcome === 'EQUAL') report.canonicalProvenanceMatchCount++;
+              else if (comparison.outcome === 'DIFFERENT') report.canonicalProvenanceMismatchCount++;
             } else classification = 'ELIGIBLE';
           }
           report.classifications[classification]++;

@@ -1,6 +1,7 @@
 import { Card, Descriptions, Image, Space, Typography } from 'antd';
 import type { IProduct } from '@thehomez/shared-types';
 import { ProductStatus } from './ProductStatus.js';
+import { formatUtcInIst } from '@thehomez/shared-types';
 
 const value = (item?: string | number | null) =>
   item === null || item === undefined || item === '' ? '—' : String(item);
@@ -99,7 +100,10 @@ export function ProductDetails({
       <Card variant="borderless" title="Publication and record history">
         <Descriptions column={{ xs: 1, sm: 2 }} size="small">
           <Descriptions.Item label="Published">
-            {value(product.publishedAt ? new Date(product.publishedAt).toLocaleString() : null)}
+            {value(product.publishedAt ? formatUtcInIst(product.publishedAt) : null)}
+          </Descriptions.Item>
+          <Descriptions.Item label="Scheduled publication (Asia/Kolkata)">
+            {product.scheduledPublishAt ? formatUtcInIst(product.scheduledPublishAt) : '—'}
           </Descriptions.Item>
           <Descriptions.Item label="Created">
             {value(product.createdAt ? new Date(product.createdAt).toLocaleString() : null)}

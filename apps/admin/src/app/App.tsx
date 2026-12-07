@@ -27,6 +27,7 @@ import { PartnerApplicationDetailPage } from '../features/partner-applications/p
 import { DashboardOverviewPage } from '../features/dashboard/pages/DashboardOverviewPage.js';
 import { OrderDirectoryPage } from '../features/orders/pages/OrderDirectoryPage.js';
 import { OrderDetailPage } from '../features/orders/pages/OrderDetailPage.js';
+import { RoleCataloguePage } from '../features/roles/pages/RoleCataloguePage.js';
 
 function CategoryLayout() {
   return (
@@ -95,6 +96,11 @@ function ShellRoutes() {
         <Route element={<CategoryLayout />}>
           <Route path="/orders" element={<OrderDirectoryPage />} />
           <Route path="/orders/:orderId" element={<OrderDetailPage />} />
+        </Route>
+      </Route>
+      <Route element={<ProtectedRoute permission={PermissionCode.RBAC_MANAGE} />}>
+        <Route element={<CategoryLayout />}>
+          <Route path="/settings/roles" element={<RoleCataloguePage />} />
         </Route>
       </Route>
       <Route element={<ProtectedRoute permission={PermissionCode.CATALOG_READ} />}>

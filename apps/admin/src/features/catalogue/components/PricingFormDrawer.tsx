@@ -270,14 +270,15 @@ export function PricingFormDrawer({
       try {
         b2bPricePaise = parseRupeesToPaise(values.b2bPriceRupees);
         if (b2bPricePaise > b2cPricePaise && !values.allowB2bExceedsB2c) {
+          const message =
+            'Wholesale base price exceeds B2C selling price. Check clearance override to confirm this rate.';
           form.setFields([
             {
               name: 'b2bPriceRupees',
-              errors: [
-                'Wholesale base price exceeds B2C selling price. Check clearance override to confirm this rate.',
-              ],
+              errors: [message],
             },
           ]);
+          setSubmitError(message);
           return;
         }
       } catch (err) {
@@ -509,7 +510,7 @@ export function PricingFormDrawer({
           type="info"
           showIcon
           message="GST-Exclusive Net Commercial Pricing"
-          description="All catalogue rates entered here are strictly GST-exclusive net amounts per Business Decision #32. Taxes are applied separately during checkout."
+          description="All catalogue rates entered here are GST-exclusive net amounts per Business Decision #32. This form does not determine HSN or calculate GST."
         />
 
         {/* SECTION A: Context Overview */}

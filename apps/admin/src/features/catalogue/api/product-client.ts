@@ -60,6 +60,16 @@ export const productClient = {
     );
     return result.product;
   },
+  async schedulePublication(id: string, scheduledPublishAt: string): Promise<IProduct> {
+    const result = await apiRequest<{ product: IProduct }>(`/products/${encodeURIComponent(id)}/publication-schedule`, {
+      method: 'PUT', body: JSON.stringify({ scheduledPublishAt }),
+    });
+    return result.product;
+  },
+  async cancelPublicationSchedule(id: string): Promise<IProduct> {
+    const result = await apiRequest<{ product: IProduct }>(`/products/${encodeURIComponent(id)}/publication-schedule`, { method: 'DELETE' });
+    return result.product;
+  },
   async deactivate(id: string): Promise<IProduct> {
     const result = await apiRequest<{ product: IProduct }>(
       `/products/${encodeURIComponent(id)}/deactivate`,

@@ -35,6 +35,7 @@ export interface IProduct {
   stepIncrement?: string | null;
   publishedBy?: string | null;
   publishedAt: string | null;
+  scheduledPublishAt?: string | null;
   createdBy: string;
   updatedBy: string;
   version: number;
@@ -84,6 +85,10 @@ export interface IUpdateProductDto {
   minOrderQuantity?: string;
   maxOrderQuantity?: string | null;
   stepIncrement?: string;
+}
+
+export interface IScheduleProductPublicationDto {
+  scheduledPublishAt: string;
 }
 
 /**

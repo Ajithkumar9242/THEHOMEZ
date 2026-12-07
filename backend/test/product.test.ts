@@ -8,11 +8,14 @@ import { ProductModel } from '../src/models/product.model.js';
 import { ProductVariantModel } from '../src/models/product-variant.model.js';
 import { ProductPricingModel } from '../src/models/product-pricing.model.js';
 import { SkuRegistryModel } from '../src/models/sku-registry.model.js';
+import { AuditLogModel } from '../src/models/audit-log.model.js';
 import { UserModel } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
 import { registerTestFixture } from '../src/database/test-guard.js';
+import { cleanupStaffTestSessions, createStaffTestSession } from './helpers/staff-test-session.js';
+import { ProductService } from '../src/services/catalog/product.service.js';
 import { UserType, UserStatus, PermissionCode } from '@thehomez/shared-types';
 import type { Application } from 'express';
 
@@ -48,6 +51,7 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
   const createdCategoryIds: mongoose.Types.ObjectId[] = [];
   const createdRoleIds: mongoose.Types.ObjectId[] = [];
   const createdUserIds: mongoose.Types.ObjectId[] = [];
+  const createdStaffSessionIds: string[] = [];
 
   beforeAll(async () => {
     try {
@@ -95,6 +99,8 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
 
   async function cleanTestFixtures() {
     if (!isDbConnected) return;
+
+    await cleanupStaffTestSessions(createdStaffSessionIds.splice(0));
 
     if (createdPricingIds.length > 0) {
       const ids = [...createdPricingIds];
@@ -219,7 +225,9 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
       createdUserIds.push(catalogWriterUser._id);
       registerTestFixture('User', catalogWriterUser._id);
     }
-    catalogWriterToken = tokenService.signAccessToken(catalogWriterUser);
+    const writerSession = await createStaffTestSession(tokenService, catalogWriterUser);
+    createdStaffSessionIds.push(writerSession.sessionId);
+    catalogWriterToken = writerSession.accessToken;
 
     // 2. Catalog Publisher Role (CATALOG_READ, CATALOG_WRITE, CATALOG_PUBLISH)
     const role2 = await RoleModel.findOneAndUpdate(
@@ -256,7 +264,9 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
       createdUserIds.push(catalogPublisherUser._id);
       registerTestFixture('User', catalogPublisherUser._id);
     }
-    catalogPublisherToken = tokenService.signAccessToken(catalogPublisherUser);
+    const publisherSession = await createStaffTestSession(tokenService, catalogPublisherUser);
+    createdStaffSessionIds.push(publisherSession.sessionId);
+    catalogPublisherToken = publisherSession.accessToken;
 
     // 3. Catalog Read-Only Role (CATALOG_READ)
     const role3 = await RoleModel.findOneAndUpdate(
@@ -289,7 +299,9 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
       createdUserIds.push(catalogReadOnlyUser._id);
       registerTestFixture('User', catalogReadOnlyUser._id);
     }
-    _catalogReadOnlyToken = tokenService.signAccessToken(catalogReadOnlyUser);
+    const readerSession = await createStaffTestSession(tokenService, catalogReadOnlyUser);
+    createdStaffSessionIds.push(readerSession.sessionId);
+    _catalogReadOnlyToken = readerSession.accessToken;
 
     // 4. Unauthorized User
     const role4 = await RoleModel.findOneAndUpdate(
@@ -322,7 +334,9 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
       createdUserIds.push(unauthorizedUser._id);
       registerTestFixture('User', unauthorizedUser._id);
     }
-    _unauthorizedToken = tokenService.signAccessToken(unauthorizedUser);
+    const unauthorizedSession = await createStaffTestSession(tokenService, unauthorizedUser);
+    createdStaffSessionIds.push(unauthorizedSession.sessionId);
+    _unauthorizedToken = unauthorizedSession.accessToken;
   });
 
   // =========================================================================
@@ -1581,9 +1595,13 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
     expect(pubRes1.body.data.variants).toHaveLength(1);
 
     // Deactivate parent
+    const activeVariantBeforeDeactivate = await ProductVariantModel.findById(variantId);
     await request(app)
       .post(`/api/v1/products/${parentId}/deactivate`)
       .set('Authorization', `Bearer ${catalogWriterToken}`);
+    const activeVariantAfterDeactivate = await ProductVariantModel.findById(variantId);
+    expect(activeVariantAfterDeactivate?.status).toBe('ACTIVE');
+    expect(activeVariantAfterDeactivate?.publishedAt?.toISOString()).toBe(activeVariantBeforeDeactivate?.publishedAt?.toISOString());
 
     // Verify public lookup returns 404
     const pubRes2 = await request(app).get('/api/v1/products/public/test-guard-parent');
@@ -1606,5 +1624,116 @@ describe('Milestone 4 Step 3: Master Product Catalogue, Product Variants, SKU Re
     const res = await request(app).get('/api/v1/products/public/test-isolated-draft');
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('PRODUCT_NOT_FOUND');
+  });
+
+  describe('FR-CAT-006 parent publication scheduling', () => {
+    it('enforces CATALOG_PUBLISH, records schedule/edit/cancel audit, and never publishes a cancelled schedule', async () => {
+      const created = await request(app).post('/api/v1/products').set('Authorization', `Bearer ${catalogWriterToken}`).send({
+        title: 'Schedule RBAC Product', brand: 'ScheduleTest', slug: 'test-schedule-rbac',
+        categoryId: testRootCategory._id.toString(), subcategoryId: testSubcategory._id.toString(), hasVariants: false,
+      });
+      expect(created.status).toBe(201);
+      const id = created.body.data.product.id as string;
+      const first = new Date(Date.now() + 60 * 60_000);
+      const second = new Date(first.getTime() + 60 * 60_000);
+
+      const forbidden = await request(app).put(`/api/v1/products/${id}/publication-schedule`)
+        .set('Authorization', `Bearer ${catalogWriterToken}`).send({ scheduledPublishAt: first.toISOString() });
+      expect(forbidden.status).toBe(403);
+
+      const scheduled = await request(app).put(`/api/v1/products/${id}/publication-schedule`)
+        .set('Authorization', `Bearer ${catalogPublisherToken}`).send({ scheduledPublishAt: first.toISOString() });
+      expect(scheduled.status).toBe(200);
+      expect(scheduled.body.data.product.scheduledPublishAt).toBe(first.toISOString());
+
+      const rescheduled = await request(app).put(`/api/v1/products/${id}/publication-schedule`)
+        .set('Authorization', `Bearer ${catalogPublisherToken}`).send({ scheduledPublishAt: second.toISOString() });
+      expect(rescheduled.status).toBe(200);
+      expect(rescheduled.body.data.product.scheduledPublishAt).toBe(second.toISOString());
+
+      const cancelled = await request(app).delete(`/api/v1/products/${id}/publication-schedule`)
+        .set('Authorization', `Bearer ${catalogPublisherToken}`);
+      expect(cancelled.status).toBe(200);
+      expect(cancelled.body.data.product.scheduledPublishAt).toBeNull();
+      expect(await new ProductService().publishDueProducts(new Date(second.getTime() + 1000))).toBe(0);
+      expect((await ProductModel.findById(id))?.status).toBe('DRAFT');
+
+      const events = await AuditLogModel.find({ 'target.entityId': id }).sort({ timestamp: 1 });
+      expect(events.map((event) => event.action)).toEqual([
+        'PRODUCT_PUBLICATION_SCHEDULED',
+        'PRODUCT_PUBLICATION_SCHEDULE_UPDATED',
+        'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED',
+      ]);
+    });
+
+    it('leaves future products unpublished, recovers due work in a new service instance, and completes once across duplicate workers', async () => {
+      const parentRes = await request(app).post('/api/v1/products').set('Authorization', `Bearer ${catalogWriterToken}`).send({
+        title: 'Scheduled Variant Parent', brand: 'ScheduleTest', slug: 'test-scheduled-variant-parent',
+        categoryId: testRootCategory._id.toString(), subcategoryId: testSubcategory._id.toString(), hasVariants: true,
+        images: ['https://assets.thehomez.in/schedule.webp'],
+      });
+      expect(parentRes.status).toBe(201);
+      const parentId = parentRes.body.data.product.id as string;
+      const activeVariantRes = await request(app).post(`/api/v1/products/${parentId}/variants`)
+        .set('Authorization', `Bearer ${catalogWriterToken}`).send({
+          title: 'Independently Published Variant', attributes: { size: '10mm' }, unitCode: 'PIECE',
+          quantityPrecision: 0, minOrderQuantity: '1', stepIncrement: '1',
+        });
+      const draftVariantRes = await request(app).post(`/api/v1/products/${parentId}/variants`)
+        .set('Authorization', `Bearer ${catalogWriterToken}`).send({
+          title: 'Draft Variant', attributes: { size: '12mm' }, unitCode: 'PIECE',
+          quantityPrecision: 0, minOrderQuantity: '1', stepIncrement: '1',
+        });
+      const activeVariantId = activeVariantRes.body.data.variant.id as string;
+      const draftVariantId = draftVariantRes.body.data.variant.id as string;
+      await ProductPricingModel.create({
+        productId: new mongoose.Types.ObjectId(parentId), variantId: new mongoose.Types.ObjectId(activeVariantId),
+        serviceAreaId: null, pricingScope: 'VARIANT_GLOBAL', currency: 'INR', b2cPricePaise: 25000,
+        isActive: true, version: 1, createdBy: catalogPublisherUser._id, updatedBy: catalogPublisherUser._id,
+      });
+      const activated = await request(app).patch(`/api/v1/products/${parentId}/variants/${activeVariantId}`)
+        .set('Authorization', `Bearer ${catalogPublisherToken}`).send({ status: 'ACTIVE' });
+      expect(activated.status).toBe(200);
+      const activeVariantPublishedAt = activated.body.data.variant.publishedAt as string;
+
+      const scheduledAt = new Date(Date.now() + 60 * 60_000);
+      const scheduleRes = await request(app).put(`/api/v1/products/${parentId}/publication-schedule`)
+        .set('Authorization', `Bearer ${catalogPublisherToken}`).send({ scheduledPublishAt: scheduledAt.toISOString() });
+      expect(scheduleRes.status).toBe(200);
+      expect(scheduleRes.body.data.product.publishedAt).toBeNull();
+
+      const beforeDue = await new ProductService().publishDueProducts(new Date(scheduledAt.getTime() - 1));
+      expect(beforeDue).toBe(0);
+      expect((await ProductModel.findById(parentId))?.status).toBe('DRAFT');
+
+      const dueAt = new Date(scheduledAt.getTime() + 1);
+      const workers = await Promise.all([
+        new ProductService().publishDueProducts(dueAt),
+        new ProductService().publishDueProducts(dueAt),
+      ]);
+      expect(workers.reduce((sum, count) => sum + count, 0)).toBeGreaterThanOrEqual(1);
+      const parent = await ProductModel.findById(parentId);
+      expect(parent?.status).toBe('ACTIVE');
+      expect(parent?.scheduledPublishAt).toBeNull();
+      expect(parent?.publishedAt?.toISOString()).toBe(dueAt.toISOString());
+      expect((await ProductVariantModel.findById(activeVariantId))?.publishedAt?.toISOString()).toBe(activeVariantPublishedAt);
+      const stillDraft = await ProductVariantModel.findById(draftVariantId);
+      expect(stillDraft?.status).toBe('DRAFT');
+      expect(stillDraft?.publishedAt).toBeNull();
+
+      const completedEvents = await AuditLogModel.countDocuments({
+        action: 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED', 'target.entityId': parentId,
+      });
+      expect(completedEvents).toBe(1);
+      await new ProductService().publishDueProducts(new Date(dueAt.getTime() + 60_000));
+      expect(await AuditLogModel.countDocuments({ action: 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED', 'target.entityId': parentId })).toBe(1);
+
+      const deactivated = await request(app).post(`/api/v1/products/${parentId}/deactivate`)
+        .set('Authorization', `Bearer ${catalogWriterToken}`);
+      expect(deactivated.status).toBe(200);
+      expect((await ProductVariantModel.findById(activeVariantId))?.status).toBe('ACTIVE');
+      expect((await ProductVariantModel.findById(activeVariantId))?.publishedAt?.toISOString()).toBe(activeVariantPublishedAt);
+      expect(await request(app).get('/api/v1/products/public/test-scheduled-variant-parent').then((res) => res.status)).toBe(404);
+    });
   });
 });

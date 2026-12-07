@@ -16,6 +16,7 @@ import {
   productSlugParamSchema,
   adminProductQuerySchema,
   publicProductQuerySchema,
+  scheduleProductPublicationSchema,
 } from './product.schemas.js';
 import {
   createProductVariantSchema,
@@ -113,6 +114,25 @@ productRouter.post(
   authorize(PermissionCode.CATALOG_WRITE),
   validateParams(productIdParamSchema),
   (req, res, next) => productController.deactivateProduct(req, res, next),
+);
+
+productRouter.put(
+  '/:id/publication-schedule',
+  authenticate,
+  staffOnlyGuard,
+  authorize(PermissionCode.CATALOG_PUBLISH),
+  validateParams(productIdParamSchema),
+  validateBody(scheduleProductPublicationSchema),
+  (req, res, next) => productController.schedulePublication(req, res, next),
+);
+
+productRouter.delete(
+  '/:id/publication-schedule',
+  authenticate,
+  staffOnlyGuard,
+  authorize(PermissionCode.CATALOG_PUBLISH),
+  validateParams(productIdParamSchema),
+  (req, res, next) => productController.cancelPublicationSchedule(req, res, next),
 );
 
 /**

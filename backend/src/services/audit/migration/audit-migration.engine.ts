@@ -277,7 +277,7 @@ export class HistoricalAuditMigrationEngine {
 
               if (existingCanonical) {
                 const comparison = verifyCanonicalEquivalence(existingCanonical, outcome.event);
-                if (comparison.match) {
+                if (comparison.outcome === 'EQUAL') {
                   batchSkippedDuplicate++;
                   continue;
                 }

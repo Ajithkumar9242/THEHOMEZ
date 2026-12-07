@@ -20,6 +20,10 @@ export const productIdParamSchema = z.object({
   id: z.string().trim().regex(objectIdRegex, 'Invalid product ID format'),
 });
 
+export const scheduleProductPublicationSchema = z.object({
+  scheduledPublishAt: z.string().datetime({ offset: true }),
+});
+
 /**
  * Product Slug URL parameter schema
  */

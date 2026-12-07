@@ -55,7 +55,12 @@ describe.skipIf(!(process.env.MONGODB_TEST_URI || process.env.TEST_MONGODB_URI))
     });
     const matchId = '6f0000000000000000000011';
     const mismatchId = '6f0000000000000000000012';
-    const quarantine: AdapterItemOutcome = { status: 'QUARANTINE', sourceCollection: 'partner_audit_logs', sourceId: '6f0000000000000000000021', reasonCode: 'UNSUPPORTED_LEGACY_ACTION', failureCategory: 'ACTION_UNSUPPORTED', diagnostics: {} };
+    const quarantineMismatchId = '6f0000000000000000000021';
+    const quarantineComparison = mkEvent(quarantineMismatchId, new Date('2025-01-04T00:00:00.000Z')).event;
+    quarantineComparison.changes![0]!.newValue = 'SUSPENDED';
+    const quarantine: AdapterItemOutcome = { status: 'QUARANTINE', sourceCollection: 'partner_audit_logs', sourceId: quarantineMismatchId, reasonCode: 'UNSUPPORTED_LEGACY_ACTION', failureCategory: 'ACTION_UNSUPPORTED', diagnostics: {}, comparisonEvent: quarantineComparison };
+    const quarantineUncomparableId = '6f0000000000000000000022';
+    const quarantineUncomparable: AdapterItemOutcome = { status: 'QUARANTINE', sourceCollection: 'partner_audit_logs', sourceId: quarantineUncomparableId, reasonCode: 'UNSUPPORTED_LEGACY_ACTION', failureCategory: 'ACTION_UNSUPPORTED', diagnostics: {} };
     const match = mkEvent(matchId, new Date('2025-01-01T00:00:00.000Z'));
     const mismatch = mkEvent(mismatchId, new Date('2025-01-02T00:00:00.000Z'));
     if (!(await AuditLogModel.exists({ 'source.collection': 'partner_audit_logs', 'source.id': matchId }))) {
@@ -64,12 +69,21 @@ describe.skipIf(!(process.env.MONGODB_TEST_URI || process.env.TEST_MONGODB_URI))
     if (!(await AuditLogModel.exists({ 'source.collection': 'partner_audit_logs', 'source.id': mismatchId }))) {
       await AuditLogModel.create({ ...mismatch.event, timestamp: new Date(mismatch.event.timestamp.getTime() + 1), source: { collection: 'partner_audit_logs', id: mismatchId } });
     }
+    if (!(await AuditLogModel.exists({ 'source.collection': 'partner_audit_logs', 'source.id': quarantineMismatchId }))) {
+      const canonical = mkEvent(quarantineMismatchId, new Date('2025-01-04T00:00:00.000Z'));
+      await AuditLogModel.create({ ...canonical.event, source: { collection: 'partner_audit_logs', id: quarantineMismatchId } });
+    }
+    if (!(await AuditLogModel.exists({ 'source.collection': 'partner_audit_logs', 'source.id': quarantineUncomparableId }))) {
+      const canonical = mkEvent(quarantineUncomparableId, new Date('2025-01-05T00:00:00.000Z'));
+      await AuditLogModel.create({ ...canonical.event, source: { collection: 'partner_audit_logs', id: quarantineUncomparableId } });
+    }
 
     const outcomes: AdapterItemOutcome[] = [
       mkEvent(seed, new Date('2025-01-03T00:00:00.000Z'), 'sensitive phone +919876543210'),
       quarantine,
       match, mismatch,
       quarantine,
+      quarantineUncomparable,
       match, mkEvent(seed, new Date('2025-01-03T00:00:00.000Z')),
     ];
     const adapters: Partial<Record<AuditProvenanceSourceCollection, IHistoricalAuditSourceAdapter<any>>> = {};
@@ -109,19 +123,23 @@ describe.skipIf(!(process.env.MONGODB_TEST_URI || process.env.TEST_MONGODB_URI))
     expect(second).toEqual(first);
     expect(first.sources).toHaveLength(6);
     const partner = first.sources.find((entry) => entry.sourceCollection === 'partner_audit_logs')!;
-    expect(partner.discoveredEventCount).toBe(7);
-    expect(partner.classifications).toEqual({ ELIGIBLE: 1, ALREADY_CANONICAL_MATCH: 1, PROVENANCE_INTEGRITY_ANOMALY: 1, QUARANTINE_REQUIRED: 1, DUPLICATE_SOURCE_IDENTITY: 3 });
-    expect(partner.canonicalProvenanceMatchCount).toBe(1);
+    expect(partner.discoveredEventCount).toBe(8);
+    expect(partner.classifications).toEqual({ ELIGIBLE: 1, ALREADY_CANONICAL_MATCH: 0, PROVENANCE_INTEGRITY_ANOMALY: 2, QUARANTINE_REQUIRED: 2, DUPLICATE_SOURCE_IDENTITY: 3 });
+    expect(partner.canonicalProvenanceMatchCount).toBe(0);
     expect(partner.canonicalProvenanceMismatchCount).toBe(1);
-    expect(partner.unsupportedActionCount).toBe(2);
+    expect(partner.canonicalProvenanceMismatchAlsoPresent).toBe(1);
+    expect(partner.canonicalProvenanceNotComparableAlsoPresent).toBe(1);
+    expect(partner.canonicalEquivalenceDiagnostics.PARTIAL_EQUIVALENCE).toBeGreaterThan(0);
+    expect(partner.canonicalEquivalenceDiagnostics.COMPARABLE_FIELD_MISMATCH).toBe(2);
+    expect(partner.unsupportedActionCount).toBe(3);
     expect(partner.unresolvedActorCount).toBe(0);
     expect(partner.missingNullInvalidTimestampCount).toBe(0);
     expect(partner.paginationComplete).toBe(true);
     expect(partner.batchesProcessed).toBe(3);
     expect(partner.maxBatchItemCount).toBe(1);
     expect(Object.values(partner.classifications).reduce((a, b) => a + b, 0)).toBe(partner.discoveredEventCount);
-    expect(first.aggregate.discoveredEventCount).toBe(13);
-    expect(first.aggregate.classifications).toEqual({ ELIGIBLE: 1, ALREADY_CANONICAL_MATCH: 1, PROVENANCE_INTEGRITY_ANOMALY: 1, QUARANTINE_REQUIRED: 7, DUPLICATE_SOURCE_IDENTITY: 3 });
+    expect(first.aggregate.discoveredEventCount).toBe(14);
+    expect(first.aggregate.classifications).toEqual({ ELIGIBLE: 1, ALREADY_CANONICAL_MATCH: 0, PROVENANCE_INTEGRITY_ANOMALY: 2, QUARANTINE_REQUIRED: 8, DUPLICATE_SOURCE_IDENTITY: 3 });
     expect(first.aggregate.unresolvedActorCount).toBe(1);
     expect(first.aggregate.missingNullInvalidTimestampCount).toBe(1);
     expect(first.sources.every((entry) => entry.discoveredEventCount > 0 && entry.paginationComplete)).toBe(true);
@@ -149,6 +167,10 @@ describe.skipIf(!(process.env.MONGODB_TEST_URI || process.env.TEST_MONGODB_URI))
     for (const classification of ['ELIGIBLE', 'ALREADY_CANONICAL_MATCH', 'PROVENANCE_INTEGRITY_ANOMALY', 'QUARANTINE_REQUIRED', 'DUPLICATE_SOURCE_IDENTITY'] as const) {
       expect(report.aggregate.classifications[classification]).toBe(report.sources.reduce((total, source) => total + source.classifications[classification], 0));
     }
+    for (const diagnostic of ['COMPLETE_EQUIVALENCE', 'PARTIAL_EQUIVALENCE', 'COMPARABLE_FIELD_MISMATCH', 'UNCOMPARABLE_EVENT'] as const) {
+      expect(report.aggregate.canonicalEquivalenceDiagnostics[diagnostic]).toBe(report.sources.reduce((total, source) => total + source.canonicalEquivalenceDiagnostics[diagnostic], 0));
+    }
+    expect(report.aggregate.canonicalProvenanceMismatchAlsoPresent).toBe(report.sources.reduce((total, source) => total + source.canonicalProvenanceMismatchAlsoPresent, 0));
     const after = await snapshotCollections();
     expect(after).toEqual(before);
     console.info('[AUD-4C default-adapter reconciliation]', JSON.stringify(report.sources.map(({ sourceCollection, discoveredEventCount, classifications, missingNullInvalidTimestampCount, unsupportedActionCount, unresolvedActorCount, batchesProcessed, maxBatchItemCount }) => ({ sourceCollection, discoveredEventCount, classifications, missingNullInvalidTimestampCount, unsupportedActionCount, unresolvedActorCount, batchesProcessed, maxBatchItemCount }))));
