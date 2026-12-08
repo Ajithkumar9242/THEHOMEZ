@@ -10,8 +10,12 @@ import { getConfig } from '../../config/env.js';
 import { logger } from '../../logger/logger.js';
 
 export const ADMIN_SESSION_ABSOLUTE_LIFETIME_MS = 24 * 60 * 60 * 1000; // 24 hours
-export const ADMIN_SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+export const ADMIN_SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // Legacy export kept for test/type compatibility; idle timeout is disabled
 export const ACTIVITY_UPDATE_THROTTLE_MS = 60 * 1000; // 1 minute
+
+export interface IIssuedAuthTokens extends IAuthTokens {
+  sessionAbsoluteExpiresAt?: Date;
+}
 
 export class TokenError extends Error {
   constructor(
@@ -199,7 +203,7 @@ export class TokenService {
     user: IUserDocument,
     context?: { userAgent?: string; ipAddress?: string },
     injectedNow?: Date,
-  ): Promise<IAuthTokens> {
+  ): Promise<IIssuedAuthTokens> {
     const config = getConfig();
     const now = injectedNow || new Date();
 
@@ -213,19 +217,18 @@ export class TokenService {
 
     const refreshTtlSeconds = parseDurationToSeconds(config.auth.refreshToken.expiresIn);
     let expiresAt = new Date(now.getTime() + refreshTtlSeconds * 1000);
+    let sessionAbsoluteExpiresAt: Date | undefined;
 
-    // 2b. For STAFF (Admin): Establish 24h absolute session lifetime and initial activity
+    // 2b. For STAFF (Admin): Establish 24h absolute session lifetime (controlling expiry; no idle logout)
     if (user.userType === UserType.STAFF) {
-      const absoluteExpiresAt = new Date(now.getTime() + ADMIN_SESSION_ABSOLUTE_LIFETIME_MS);
-      if (expiresAt.getTime() > absoluteExpiresAt.getTime()) {
-        expiresAt = absoluteExpiresAt;
-      }
+      sessionAbsoluteExpiresAt = new Date(now.getTime() + ADMIN_SESSION_ABSOLUTE_LIFETIME_MS);
+      expiresAt = sessionAbsoluteExpiresAt;
 
       await AdminSessionModel.create({
         _id: familyId,
         userId: user._id,
         createdAt: now,
-        absoluteExpiresAt,
+        absoluteExpiresAt: sessionAbsoluteExpiresAt,
         lastActivityAt: now,
         isRevoked: false,
         metadata: context,
@@ -255,6 +258,7 @@ export class TokenService {
       refreshToken: rawRefreshToken,
       expiresIn: accessTtlSeconds,
       tokenType: 'Bearer',
+      ...(sessionAbsoluteExpiresAt ? { sessionAbsoluteExpiresAt } : {}),
     };
   }
 
@@ -266,15 +270,13 @@ export class TokenService {
    *
    * For Admin (STAFF) sessions, verifies that:
    * 1. Absolute session lifetime (24 hours) has not been exceeded.
-   * 2. Idle inactivity timeout (30 minutes) has not been exceeded.
-   * 3. Background refresh requests DO NOT reset the idle timer.
-   * 4. Child refresh token expiration cannot exceed the original 24h absolute boundary.
+   * 2. Child refresh token expiration cannot exceed the original 24h absolute boundary.
    */
   public async rotateRefreshToken(
     rawRefreshToken: string,
     context?: { userAgent?: string; ipAddress?: string },
     injectedNow?: Date,
-  ): Promise<IAuthTokens> {
+  ): Promise<IIssuedAuthTokens> {
     if (!rawRefreshToken || typeof rawRefreshToken !== 'string' || !rawRefreshToken.includes('.')) {
       throw new TokenError('Invalid refresh token format', 'INVALID_REFRESH_TOKEN', 401);
     }
@@ -414,26 +416,7 @@ export class TokenService {
         );
       }
 
-      // 2. Check idle inactivity timeout: 30 minutes without meaningful user activity
-      if (adminSession.isIdleExpired(now, ADMIN_SESSION_IDLE_TIMEOUT_MS)) {
-        await AdminSessionModel.updateOne(
-          { _id: adminSession._id },
-          { $set: { isRevoked: true, revokedReason: 'IDLE_TIMEOUT', revokedAt: now } },
-        );
-        await RefreshTokenModel.updateMany(
-          { familyId: existingRecord.familyId, isRevoked: false },
-          { $set: { isRevoked: true, revokedReason: 'IDLE_TIMEOUT', revokedAt: now } },
-        );
-        throw new TokenError(
-          'Admin session has expired due to 30 minutes of inactivity',
-          'ADMIN_SESSION_IDLE_TIMEOUT',
-          401,
-        );
-      }
-
-      // CRITICAL POLICY ENFORCEMENT:
-      // Background refresh requests MUST NOT reset the idle timer!
-      // adminSession.lastActivityAt is intentionally preserved as-is.
+      // 24-hour absolute deadline is the sole controlling expiry for Admin sessions (no idle logout).
     }
 
     // Scenario 5: ATOMIC ROTATION
@@ -486,7 +469,7 @@ export class TokenService {
     let expiresAt = new Date(now.getTime() + refreshTtlSeconds * 1000);
 
     // Capping: child refresh token can NEVER extend past the session's absolute 24h expiration
-    if (adminSession && expiresAt.getTime() > adminSession.absoluteExpiresAt.getTime()) {
+    if (adminSession) {
       expiresAt = adminSession.absoluteExpiresAt;
     }
 
@@ -512,11 +495,12 @@ export class TokenService {
       refreshToken: newRawRefreshToken,
       expiresIn: accessTtlSeconds,
       tokenType: 'Bearer',
+      ...(adminSession ? { sessionAbsoluteExpiresAt: adminSession.absoluteExpiresAt } : {}),
     };
   }
 
   /**
-   * Validates active status, absolute lifetime, and idle timeout for an Admin session.
+   * Validates active status and 24-hour absolute lifetime for an Admin session.
    * Throws TokenError if expired, revoked, or invalid.
    */
   public async validateAdminSession(
@@ -553,23 +537,6 @@ export class TokenService {
       throw new TokenError(
         'Admin session has reached the 24-hour absolute lifetime limit',
         'ADMIN_SESSION_ABSOLUTE_TIMEOUT',
-        401,
-      );
-    }
-
-    // Check 30-minute idle inactivity timeout
-    if (session.isIdleExpired(now, ADMIN_SESSION_IDLE_TIMEOUT_MS)) {
-      await AdminSessionModel.updateOne(
-        { _id: session._id, isRevoked: false },
-        { $set: { isRevoked: true, revokedReason: 'IDLE_TIMEOUT', revokedAt: now } },
-      );
-      await RefreshTokenModel.updateMany(
-        { familyId: sessionId, isRevoked: false },
-        { $set: { isRevoked: true, revokedReason: 'IDLE_TIMEOUT', revokedAt: now } },
-      );
-      throw new TokenError(
-        'Admin session has expired due to 30 minutes of inactivity',
-        'ADMIN_SESSION_IDLE_TIMEOUT',
         401,
       );
     }

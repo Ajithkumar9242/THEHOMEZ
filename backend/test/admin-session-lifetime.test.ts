@@ -425,11 +425,11 @@ describe('C-12.2: Admin Absolute Session Lifetime & Idle Timeout', () => {
       expect(recordSpy).not.toHaveBeenCalled();
     });
 
-    it('10. Refresh after 30 minutes of inactivity is rejected', async () => {
+    it('10. Refresh after 30+ minutes of inactivity succeeds and preserves original 24h deadline', async () => {
       const loginTime = new Date('2026-11-23T10:00:00.000Z');
-      const familyId = 'session-idle-refresh-fail';
+      const familyId = 'session-idle-refresh-ok';
       const absoluteExpiresAt = new Date(loginTime.getTime() + 24 * 60 * 60 * 1000);
-      const idleTime = new Date(loginTime.getTime() + 31 * 60 * 1000); // 31 minutes later without activity
+      const twelveHoursLater = new Date(loginTime.getTime() + 12 * 60 * 60 * 1000);
 
       const mockSession: any = {
         _id: familyId,
@@ -438,78 +438,78 @@ describe('C-12.2: Admin Absolute Session Lifetime & Idle Timeout', () => {
         absoluteExpiresAt,
         lastActivityAt: loginTime,
         isRevoked: false,
-        isAbsoluteExpired: () => false,
-        isIdleExpired: (now: Date) =>
-          now.getTime() - loginTime.getTime() >= ADMIN_SESSION_IDLE_TIMEOUT_MS,
+        isAbsoluteExpired: (now: Date) => now.getTime() >= absoluteExpiresAt.getTime(),
+        isIdleExpired: () => true,
       };
 
       const mockTokenDoc: any = {
-        _id: 'token-idle',
+        _id: 'token-idle-ok',
         familyId,
         userId: mockStaffUser._id,
         userType: UserType.STAFF,
         isRevoked: false,
-        expiresAt: new Date(loginTime.getTime() + 7 * 86400 * 1000),
+        expiresAt: absoluteExpiresAt,
         isExpired: () => false,
       };
 
       vi.spyOn(RefreshTokenModel, 'findOne').mockResolvedValue(mockTokenDoc);
       vi.spyOn(UserModel, 'findById').mockResolvedValue(mockStaffUser);
       vi.spyOn(AdminSessionModel, 'findById').mockResolvedValue(mockSession);
-      vi.spyOn(AdminSessionModel, 'updateOne').mockResolvedValue({} as any);
-      vi.spyOn(RefreshTokenModel, 'updateMany').mockResolvedValue({} as any);
+      vi.spyOn(RefreshTokenModel, 'findOneAndUpdate').mockResolvedValue(mockTokenDoc);
+      const createChildSpy = vi.spyOn(RefreshTokenModel, 'create').mockResolvedValue({} as any);
 
-      await expect(
-        tokenService.rotateRefreshToken(`${familyId}.secret`, undefined, idleTime),
-      ).rejects.toMatchObject({
-        code: 'ADMIN_SESSION_IDLE_TIMEOUT',
-        statusCode: 401,
-      });
+      const rotated = await tokenService.rotateRefreshToken(
+        `${familyId}.secret`,
+        undefined,
+        twelveHoursLater,
+      );
+
+      expect(rotated.accessToken).toBeTruthy();
+      expect(rotated.sessionAbsoluteExpiresAt?.getTime()).toBe(absoluteExpiresAt.getTime());
+      expect(createChildSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ expiresAt: absoluteExpiresAt }),
+      );
     });
 
-    it('11. Authenticated API requests after 30 minutes of inactivity are rejected', async () => {
+    it('11. Authenticated API requests after 30+ minutes of inactivity remain valid until 24h', async () => {
       const loginTime = new Date('2026-11-23T10:00:00.000Z');
-      const familyId = 'session-idle-api-fail';
-      const idleTime = new Date(loginTime.getTime() + 30 * 60 * 1000 + 1000); // 30m 1s
+      const familyId = 'session-idle-api-ok';
+      const absoluteExpiresAt = new Date(loginTime.getTime() + 24 * 60 * 60 * 1000);
+      const idleTime = new Date(loginTime.getTime() + 31 * 60 * 1000);
 
       const mockSession: any = {
         _id: familyId,
         userId: mockStaffUser._id,
         createdAt: loginTime,
-        absoluteExpiresAt: new Date(loginTime.getTime() + 24 * 60 * 60 * 1000),
+        absoluteExpiresAt,
         lastActivityAt: loginTime,
         isRevoked: false,
-        isAbsoluteExpired: () => false,
-        isIdleExpired: (now: Date) =>
-          now.getTime() - loginTime.getTime() >= ADMIN_SESSION_IDLE_TIMEOUT_MS,
+        isAbsoluteExpired: (now: Date) => now.getTime() >= absoluteExpiresAt.getTime(),
+        isIdleExpired: () => true,
       };
 
       vi.spyOn(AdminSessionModel, 'findById').mockResolvedValue(mockSession);
-      vi.spyOn(AdminSessionModel, 'updateOne').mockResolvedValue({} as any);
-      vi.spyOn(RefreshTokenModel, 'updateMany').mockResolvedValue({} as any);
 
-      await expect(tokenService.validateAdminSession(familyId, idleTime)).rejects.toMatchObject({
-        code: 'ADMIN_SESSION_IDLE_TIMEOUT',
-        statusCode: 401,
-      });
+      const validated = await tokenService.validateAdminSession(familyId, idleTime);
+      expect(validated._id).toBe(familyId);
+      expect(validated.isRevoked).toBe(false);
     });
 
-    it('12. Activity just before the idle boundary behaves correctly', async () => {
+    it('12. Session remains valid up to 23h 59m 50s regardless of inactivity', async () => {
       const loginTime = new Date('2026-11-23T10:00:00.000Z');
-      const familyId = 'session-idle-boundary';
-      // 29 minutes and 50 seconds (10 seconds before boundary)
-      const justBeforeBoundary = new Date(loginTime.getTime() + 29 * 60 * 1000 + 50 * 1000);
+      const familyId = 'session-24h-boundary';
+      const absoluteExpiresAt = new Date(loginTime.getTime() + 24 * 60 * 60 * 1000);
+      const justBeforeBoundary = new Date(absoluteExpiresAt.getTime() - 10 * 1000);
 
       const mockSession: any = {
         _id: familyId,
         userId: mockStaffUser._id,
         createdAt: loginTime,
-        absoluteExpiresAt: new Date(loginTime.getTime() + 24 * 60 * 60 * 1000),
+        absoluteExpiresAt,
         lastActivityAt: loginTime,
         isRevoked: false,
-        isAbsoluteExpired: () => false,
-        isIdleExpired: (now: Date) =>
-          now.getTime() - loginTime.getTime() >= ADMIN_SESSION_IDLE_TIMEOUT_MS,
+        isAbsoluteExpired: (now: Date) => now.getTime() >= absoluteExpiresAt.getTime(),
+        isIdleExpired: () => true,
       };
 
       vi.spyOn(AdminSessionModel, 'findById').mockResolvedValue(mockSession);

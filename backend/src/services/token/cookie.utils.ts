@@ -11,10 +11,14 @@ const BROWSER_USER_AGENT_REGEX =
  * Constructs cookie options enforcing HTTP-only, Path scoping, SameSite=Strict,
  * HTTPS in production, and maxAge derived from configured refresh token expiry.
  */
-export function getRefreshCookieOptions(customConfig?: IAppConfig): CookieOptions {
+export function getRefreshCookieOptions(
+  customConfig?: IAppConfig,
+  maxAgeMsOverride?: number,
+): CookieOptions {
   const config = customConfig || getConfig();
   const refreshTtlSeconds = parseDurationToSeconds(config.auth.refreshToken.expiresIn);
-  const maxAgeMs = refreshTtlSeconds * 1000;
+  const maxAgeMs =
+    maxAgeMsOverride !== undefined ? Math.max(0, maxAgeMsOverride) : refreshTtlSeconds * 1000;
 
   return {
     httpOnly: true,
@@ -32,11 +36,12 @@ export function setRefreshTokenCookie(
   res: Response,
   token?: string,
   customConfig?: IAppConfig,
+  maxAgeMsOverride?: number,
 ): void {
   if (!token) {
     return;
   }
-  const options = getRefreshCookieOptions(customConfig);
+  const options = getRefreshCookieOptions(customConfig, maxAgeMsOverride);
   res.cookie(REFRESH_COOKIE_NAME, token, options);
 }
 

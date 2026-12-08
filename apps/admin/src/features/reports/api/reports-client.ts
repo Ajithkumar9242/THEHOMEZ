@@ -1,5 +1,5 @@
 import type { IReportFilterDto, IReportOverviewDto } from '@thehomez/shared-types';
-import { apiRequest } from '../../../services/api-client.js';
+import { apiFetch, apiRequest } from '../../../services/api-client.js';
 
 function buildReportQuery(filters: IReportFilterDto): string {
   const qs = new URLSearchParams();
@@ -24,9 +24,7 @@ export const reportsClient = {
   },
 
   async downloadCsv(filters: IReportFilterDto = {}): Promise<string> {
-    const res = await fetch(`/api/v1/admin/reports/export${buildReportQuery(filters)}`, {
-      credentials: 'include',
-    });
+    const res = await apiFetch(`/admin/reports/export${buildReportQuery(filters)}`);
     if (!res.ok) {
       throw new Error(`Export failed with status ${res.status}`);
     }

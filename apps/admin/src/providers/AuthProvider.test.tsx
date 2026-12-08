@@ -319,7 +319,7 @@ describe('Admin MFA authentication UI & fallback absence', () => {
     expect(authApi.mfaVerifyBackup).toHaveBeenCalledWith('test-backup-mfa-token', 'code1-11111');
   });
 
-  it('13. clears authentication state when frontend idle timeout is reached', async () => {
+  it('13. keeps admin signed in after 30+ minutes of inactivity under 24-hour absolute policy', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.spyOn(authApi, 'refresh').mockResolvedValue('valid-token');
     vi.spyOn(authApi, 'me').mockResolvedValue(staff);
@@ -328,18 +328,18 @@ describe('Admin MFA authentication UI & fallback absence', () => {
 
     expect(await screen.findByText('Protected home')).toBeInTheDocument();
 
-    // Advance 30 minutes of inactivity
+    // Advance 45 minutes of inactivity — must NOT log out
     act(() => {
-      vi.advanceTimersByTime(30 * 60 * 1000 + 20000);
+      vi.advanceTimersByTime(45 * 60 * 1000);
     });
 
-    expect(await screen.findByRole('heading', { name: 'Admin sign in' })).toBeInTheDocument();
-    expect(screen.queryByText('Protected home')).not.toBeInTheDocument();
+    expect(screen.getByText('Protected home')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Admin sign in' })).not.toBeInTheDocument();
 
     vi.useRealTimers();
   });
 
-  it('background heartbeat is suppressed during unattended idle periods and does not keep session alive', async () => {
+  it('background heartbeat is suppressed during unattended idle periods and does not log out', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.spyOn(authApi, 'refresh').mockResolvedValue('valid-token');
     vi.spyOn(authApi, 'me').mockResolvedValue(staff);
@@ -357,14 +357,53 @@ describe('Admin MFA authentication UI & fallback absence', () => {
     // Unattended session must NOT dispatch heartbeat
     expect(activitySpy).not.toHaveBeenCalled();
 
-    // Advance to 30 minutes total inactivity
+    // Advance past 35 minutes total inactivity — user remains signed in
     act(() => {
-      vi.advanceTimersByTime(25 * 60 * 1000);
+      vi.advanceTimersByTime(30 * 60 * 1000);
     });
 
-    expect(await screen.findByRole('heading', { name: 'Admin sign in' })).toBeInTheDocument();
-    expect(screen.queryByText('Protected home')).not.toBeInTheDocument();
+    expect(screen.getByText('Protected home')).toBeInTheDocument();
 
     vi.useRealTimers();
+  });
+
+  it('redirects to Admin sign in with session-expired notice when 24h session expires', async () => {
+    let fetchCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      fetchCount += 1;
+      if (url.endsWith('/auth/refresh') && fetchCount === 1) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { tokens: { accessToken: 'valid-token', expiresIn: 900, tokenType: 'Bearer' } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/auth/me')) {
+        return new Response(JSON.stringify({ success: true, data: { user: staff } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: { code: 'ADMIN_SESSION_ABSOLUTE_TIMEOUT', message: 'Expired' },
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    render(<TestApp initialPath="/" />);
+    expect(await screen.findByText('Protected home')).toBeInTheDocument();
+
+    const { apiRequest } = await import('../services/api-client.js');
+    await expect(apiRequest('/admin/settings/overview')).rejects.toThrow();
+
+    expect(
+      await screen.findByText('Your admin session has expired or been revoked. Please sign in again.'),
+    ).toBeInTheDocument();
   });
 });

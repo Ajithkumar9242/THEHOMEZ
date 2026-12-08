@@ -111,9 +111,8 @@ adminSessionSchema.methods.isIdleExpired = function (
 
 adminSessionSchema.methods.isActive = function (
   now: Date = new Date(),
-  idleTimeoutMs: number = 30 * 60 * 1000,
 ): boolean {
-  return !this.isRevoked && !this.isAbsoluteExpired(now) && !this.isIdleExpired(now, idleTimeoutMs);
+  return !this.isRevoked && !this.isAbsoluteExpired(now);
 };
 
 export const AdminSessionModel: Model<IAdminSessionDocument> =

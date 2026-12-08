@@ -749,7 +749,10 @@ export class AuthController {
         ipAddress: req.ip || req.socket?.remoteAddress,
       };
       const tokens = await this.tokenService.generateTokenPair(updatedUser, context);
-      setRefreshTokenCookie(res, tokens.refreshToken);
+      const cookieMaxAgeMs = tokens.sessionAbsoluteExpiresAt
+        ? Math.max(0, tokens.sessionAbsoluteExpiresAt.getTime() - Date.now())
+        : undefined;
+      setRefreshTokenCookie(res, tokens.refreshToken, undefined, cookieMaxAgeMs);
 
       const responseTokens: IAuthResponse['tokens'] = isBrowserClient(req)
         ? {
@@ -757,7 +760,12 @@ export class AuthController {
             expiresIn: tokens.expiresIn,
             tokenType: tokens.tokenType,
           }
-        : tokens;
+        : {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            expiresIn: tokens.expiresIn,
+            tokenType: tokens.tokenType,
+          };
 
       const response: IApiResponse<IAuthResponse> = {
         success: true,
@@ -910,7 +918,10 @@ export class AuthController {
         ipAddress: req.ip || req.socket?.remoteAddress,
       };
       const tokens = await this.tokenService.generateTokenPair(updatedUser, context);
-      setRefreshTokenCookie(res, tokens.refreshToken);
+      const cookieMaxAgeMs = tokens.sessionAbsoluteExpiresAt
+        ? Math.max(0, tokens.sessionAbsoluteExpiresAt.getTime() - Date.now())
+        : undefined;
+      setRefreshTokenCookie(res, tokens.refreshToken, undefined, cookieMaxAgeMs);
 
       const responseTokens: IAuthResponse['tokens'] = isBrowserClient(req)
         ? {
@@ -918,7 +929,12 @@ export class AuthController {
             expiresIn: tokens.expiresIn,
             tokenType: tokens.tokenType,
           }
-        : tokens;
+        : {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            expiresIn: tokens.expiresIn,
+            tokenType: tokens.tokenType,
+          };
 
       const response: IApiResponse<IAuthResponse> = {
         success: true,
@@ -1064,8 +1080,11 @@ export class AuthController {
       };
       const tokens = await this.tokenService.generateTokenPair(user, context);
 
-      // Issue HTTP-only secure cookie for refresh token
-      setRefreshTokenCookie(res, tokens.refreshToken);
+      // Issue HTTP-only secure cookie for refresh token (scoped to remaining 24h Admin session lifetime)
+      const cookieMaxAgeMs = tokens.sessionAbsoluteExpiresAt
+        ? Math.max(0, tokens.sessionAbsoluteExpiresAt.getTime() - Date.now())
+        : undefined;
+      setRefreshTokenCookie(res, tokens.refreshToken, undefined, cookieMaxAgeMs);
 
       const authUser = this.formatAuthUser(user, permissions);
 
@@ -1076,7 +1095,12 @@ export class AuthController {
             expiresIn: tokens.expiresIn,
             tokenType: tokens.tokenType,
           }
-        : tokens;
+        : {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            expiresIn: tokens.expiresIn,
+            tokenType: tokens.tokenType,
+          };
 
       const response: IApiResponse<IAuthResponse> = {
         success: true,
@@ -1164,8 +1188,11 @@ export class AuthController {
 
       const tokens = await this.tokenService.rotateRefreshToken(refreshToken, context);
 
-      // Rotate HTTP-only cookie with the new token
-      setRefreshTokenCookie(res, tokens.refreshToken);
+      // Rotate HTTP-only cookie with the new token (capped to remaining Admin 24h session lifetime when present)
+      const cookieMaxAgeMs = tokens.sessionAbsoluteExpiresAt
+        ? Math.max(0, tokens.sessionAbsoluteExpiresAt.getTime() - Date.now())
+        : undefined;
+      setRefreshTokenCookie(res, tokens.refreshToken, undefined, cookieMaxAgeMs);
 
       // Browser clients (including cookie-authenticated requests) must NEVER receive refreshToken in JSON
       const browserClient = isBrowserClient(req);
@@ -1175,7 +1202,12 @@ export class AuthController {
             expiresIn: tokens.expiresIn,
             tokenType: tokens.tokenType,
           }
-        : tokens;
+        : {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            expiresIn: tokens.expiresIn,
+            tokenType: tokens.tokenType,
+          };
 
       const response: IApiResponse<IRefreshTokenResponse> = {
         success: true,

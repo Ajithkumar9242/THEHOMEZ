@@ -27,6 +27,44 @@ let accessToken: string | null = null;
 let refreshTask: Promise<string | null> | null = null;
 let onUnauthorized: (() => void) | undefined;
 
+const AUTH_CHANNEL_NAME = 'thehomez_admin_auth';
+const REFRESH_LOCK_NAME = 'thehomez_admin_auth_refresh';
+
+type AuthBroadcastMessage =
+  | { type: 'TOKEN_REFRESHED'; accessToken: string }
+  | { type: 'SIGNED_OUT' };
+
+const authChannel: BroadcastChannel | null =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(AUTH_CHANNEL_NAME) : null;
+
+if (authChannel) {
+  authChannel.onmessage = (event: MessageEvent<AuthBroadcastMessage>) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'TOKEN_REFRESHED' && typeof msg.accessToken === 'string') {
+      accessToken = msg.accessToken;
+    } else if (msg.type === 'SIGNED_OUT') {
+      accessToken = null;
+      onUnauthorized?.();
+    }
+  };
+}
+
+function broadcastAuth(message: AuthBroadcastMessage): void {
+  try {
+    authChannel?.postMessage(message);
+  } catch {
+    // Ignore closed-channel errors in tests or teardown
+  }
+}
+
+async function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return navigator.locks.request(REFRESH_LOCK_NAME, fn);
+  }
+  return fn();
+}
+
 export function setUnauthorizedHandler(handler?: () => void): void {
   onUnauthorized = handler;
 }
@@ -52,7 +90,12 @@ function headers(body?: unknown, token = accessToken): Headers {
   return result;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, token = accessToken): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  token = accessToken,
+  options: { skipUnauthorizedHandler?: boolean } = {},
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -80,7 +123,9 @@ async function request<T>(path: string, init: RequestInit = {}, token = accessTo
       response.status,
       detail?.error?.code || `HTTP_${response.status}`,
     );
-    if (response.status === 401) onUnauthorized?.();
+    if (response.status === 401 && !options.skipUnauthorizedHandler) {
+      onUnauthorized?.();
+    }
     throw error;
   }
 
@@ -160,7 +205,7 @@ export const authApi = {
     return response.user;
   },
   async regenerateBackupCodes(password: string): Promise<IAdminBackupCodesResponse> {
-    return await request<IAdminBackupCodesResponse>('/auth/admin/mfa/backup-codes/regenerate', {
+    return await apiRequest<IAdminBackupCodesResponse>('/auth/admin/mfa/backup-codes/regenerate', {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
@@ -179,36 +224,46 @@ export const authApi = {
     accessToken = response.tokens.accessToken;
     return response.user;
   },
-  async refresh(): Promise<string | null> {
+  async refresh(expectedToken?: string): Promise<string | null> {
+    if (expectedToken && accessToken && accessToken !== expectedToken) {
+      return accessToken;
+    }
     if (refreshTask) return refreshTask;
-    refreshTask = request<IRefreshTokenResponse>(
-      '/auth/refresh',
-      {
-        method: 'POST',
-        body: JSON.stringify({}),
-      },
-      null,
-    )
-      .then((data) => {
-        accessToken = data?.tokens?.accessToken || null;
+    refreshTask = withRefreshLock(async () => {
+      if (expectedToken && accessToken && accessToken !== expectedToken) {
         return accessToken;
-      })
-      .catch(() => {
+      }
+      try {
+        const data = await request<IRefreshTokenResponse>(
+          '/auth/refresh',
+          {
+            method: 'POST',
+            body: JSON.stringify({}),
+          },
+          null,
+          { skipUnauthorizedHandler: true },
+        );
+        accessToken = data?.tokens?.accessToken || null;
+        if (accessToken) {
+          broadcastAuth({ type: 'TOKEN_REFRESHED', accessToken });
+        }
+        return accessToken;
+      } catch {
         accessToken = null;
         return null;
-      })
-      .finally(() => {
-        refreshTask = null;
-      });
+      }
+    }).finally(() => {
+      refreshTask = null;
+    });
     return refreshTask;
   },
   async me(): Promise<IAuthUser> {
-    const user = await request<{ user: IAuthUser }>('/auth/me');
+    const user = await apiRequest<{ user: IAuthUser }>('/auth/me');
     return user.user;
   },
   async recordActivity(): Promise<void> {
     try {
-      await request<{ active: boolean }>('/auth/admin/activity', {
+      await apiRequest<{ active: boolean }>('/auth/admin/activity', {
         method: 'POST',
       });
     } catch {
@@ -218,17 +273,19 @@ export const authApi = {
   async logout(): Promise<ILogoutResponse> {
     const token = accessToken;
     accessToken = null;
+    broadcastAuth({ type: 'SIGNED_OUT' });
     const init = {
       method: 'POST',
       body: JSON.stringify({}),
     } as const;
     try {
-      return await request('/auth/logout', init, token);
+      return await request('/auth/logout', init, token, { skipUnauthorizedHandler: true });
     } catch (error) {
       // The backend logout route permits cookie revocation without a valid bearer token.
       // Match the established Customer client behavior for an expired access token.
-      if (error instanceof ApiError && error.status === 401 && token)
-        return request('/auth/logout', init, null);
+      if (error instanceof ApiError && error.status === 401 && token) {
+        return request('/auth/logout', init, null, { skipUnauthorizedHandler: true });
+      }
       throw error;
     }
   },
@@ -241,9 +298,10 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
       credentials: 'include',
       headers: headers(init.body, token),
     });
+  const tokenUsed = accessToken;
   let response: Response;
   try {
-    response = await execute(accessToken);
+    response = await execute(tokenUsed);
   } catch {
     if (init.signal?.aborted) throw new DOMException('The request was aborted.', 'AbortError');
     throw new ApiError(
@@ -252,8 +310,8 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
       'NETWORK_ERROR',
     );
   }
-  if (response.status === 401 && accessToken) {
-    const refreshed = await authApi.refresh();
+  if (response.status === 401 && tokenUsed) {
+    const refreshed = await authApi.refresh(tokenUsed);
     if (refreshed) {
       try {
         response = await execute(refreshed);

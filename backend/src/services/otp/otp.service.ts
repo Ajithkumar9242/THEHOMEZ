@@ -258,13 +258,14 @@ export class OtpService {
     const maskedPhone = phone.length > 6 ? `${phone.slice(0, 4)}****${phone.slice(-4)}` : '****';
     try {
       const sendResult = await this.provider.sendOtp(phone, rawOtp, correlationId);
+      if (!sendResult.success) {
+        throw new Error(`SMS provider (${sendResult.provider}) reported delivery failure`);
+      }
       if (NotificationLogModel.db.readyState === 1) {
         const status =
-          !sendResult.success
-            ? 'FAILED'
-            : sendResult.provider === 'mock' || sendResult.provider === 'msg91'
-              ? 'STUBBED'
-              : 'SENT';
+          sendResult.provider === 'mock' || sendResult.provider === 'msg91'
+            ? 'STUBBED'
+            : 'SENT';
         try {
           await NotificationLogModel.create({
             templateCode: 'OTP_CHALLENGE_SMS',

@@ -33,6 +33,8 @@ import {
 interface AuthContextValue {
   user: IAuthUser | null;
   status: 'loading' | 'signed-out' | 'signed-in';
+  sessionExpiredMessage?: string | null;
+  clearSessionExpiredMessage?: () => void;
   signIn(email: string, password: string): Promise<IAdminLoginChallengeResponse | void>;
   verifyMfa?(mfaToken: string, code: string): Promise<void>;
   verifyMfaSetup?(mfaToken: string, code: string): Promise<void>;
@@ -58,21 +60,41 @@ function assertActiveStaff(user: IAuthUser): void {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<IAuthUser | null>(null);
   const [status, setStatus] = useState<AuthContextValue['status']>('loading');
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
+  const statusRef = useRef<AuthContextValue['status']>('loading');
+  statusRef.current = status;
 
-  const expire = useCallback(() => {
+  const clearSessionExpiredMessage = useCallback(() => {
+    setSessionExpiredMessage(null);
+  }, []);
+
+  const expire = useCallback((message?: string) => {
     clearAccessToken();
     setUser(null);
     setStatus('signed-out');
+    if (message) {
+      setSessionExpiredMessage(message);
+    }
   }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    const wasSignedIn = statusRef.current === 'signed-in';
+    expire(
+      wasSignedIn
+        ? 'Your admin session has expired or been revoked. Please sign in again.'
+        : undefined,
+    );
+  }, [expire]);
 
   const completeSignIn = useCallback((identity: IAuthUser) => {
     assertActiveStaff(identity);
+    setSessionExpiredMessage(null);
     setUser(identity);
     setStatus('signed-in');
   }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(expire);
+    setUnauthorizedHandler(handleUnauthorized);
     let active = true;
     void (async () => {
       const token = await authApi.refresh();
@@ -84,6 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const identity = await authApi.me();
         assertActiveStaff(identity);
         if (active) {
+          setSessionExpiredMessage(null);
           setUser(identity);
           setStatus('signed-in');
         }
@@ -95,7 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       setUnauthorizedHandler(undefined);
     };
-  }, [expire]);
+  }, [expire, handleUnauthorized]);
 
   const lastActiveRef = useRef<number>(Date.now());
   const lastHeartbeatRef = useRef<number>(Date.now());
@@ -113,19 +136,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const events = ['mousedown', 'keydown', 'scroll', 'touchstart', 'click'];
     events.forEach((ev) => window.addEventListener(ev, recordInteraction, { passive: true }));
 
-    // Periodic check every 15 seconds
+    // 24-hour absolute session policy: no client-side idle logout.
+    // Periodically sync active user interaction to backend without ever logging out for inactivity.
     const interval = window.setInterval(() => {
       const now = Date.now();
       const idleMs = now - lastActiveRef.current;
 
-      // 30-minute idle inactivity timeout
-      if (idleMs >= 30 * 60 * 1000) {
-        expire();
-        return;
-      }
-
-      // If user was active recently (< 5 mins) and it has been >= 5 mins since last heartbeat:
-      // sync activity to backend to maintain authoritative server timer
       if (idleMs < 5 * 60 * 1000 && now - lastHeartbeatRef.current >= 5 * 60 * 1000) {
         lastHeartbeatRef.current = now;
         void authApi.recordActivity();
@@ -136,9 +152,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       events.forEach((ev) => window.removeEventListener(ev, recordInteraction));
       window.clearInterval(interval);
     };
-  }, [status, expire]);
+  }, [status]);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    setSessionExpiredMessage(null);
     const challenge = await authApi.login(email, password);
     return challenge;
   }, []);
@@ -177,6 +194,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await authApi.logout();
     } finally {
+      setSessionExpiredMessage(null);
       expire();
     }
   }, [expire]);
@@ -185,13 +203,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => ({
       user,
       status,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
       signIn,
       verifyMfa,
       verifyMfaSetup,
       verifyBackupCode,
       signOut,
     }),
-    [user, status, signIn, verifyMfa, verifyMfaSetup, verifyBackupCode, signOut],
+    [
+      user,
+      status,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
+      signIn,
+      verifyMfa,
+      verifyMfaSetup,
+      verifyBackupCode,
+      signOut,
+    ],
   );
 
   if (status === 'loading')
@@ -207,7 +237,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 type AuthStep = 'credentials' | 'mfa-enrollment' | 'mfa-verify';
 
 export function SignInPage() {
-  const { signIn, verifyMfa, verifyMfaSetup, verifyBackupCode } = useAuth();
+  const {
+    signIn,
+    verifyMfa,
+    verifyMfaSetup,
+    verifyBackupCode,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage,
+  } = useAuth();
   const navigate = useNavigate();
 
   const [step, setStep] = useState<AuthStep>('credentials');
@@ -422,6 +459,17 @@ export function SignInPage() {
                     Sign in to your administrator account.
                   </Typography.Paragraph>
                 </div>
+
+                {sessionExpiredMessage ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    closable
+                    message={sessionExpiredMessage}
+                    onClose={clearSessionExpiredMessage}
+                    style={{ marginBottom: 16 }}
+                  />
+                ) : null}
 
                 <Form
                   layout="vertical"

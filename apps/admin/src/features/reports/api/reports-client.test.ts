@@ -47,9 +47,13 @@ describe('reportsClient', () => {
 
     const csv = await reportsClient.downloadCsv({ dateRange: '30d' });
     expect(csv).toContain('Asia/Kolkata');
-    expect(fetchSpy).toHaveBeenCalledWith('/api/v1/admin/reports/export?dateRange=30d', {
-      credentials: 'include',
-    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/admin/reports/export?dateRange=30d',
+      expect.objectContaining({
+        credentials: 'include',
+        headers: expect.any(Headers),
+      }),
+    );
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: false,
