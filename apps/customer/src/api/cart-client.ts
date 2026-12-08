@@ -19,17 +19,18 @@
  * - Never reads or persists access or refresh tokens in browser storage.
  */
 
-import type {
-  IAcknowledgeCartPricesRequestDto,
-  IAddCartItemRequestDto,
-  IApiErrorDetail,
-  IApiErrorResponse,
-  IApiResponse,
-  ICartSummaryDto,
-  ICartValidationResultDto,
-  IUpdateCartItemQuantityRequestDto,
-  IUpdateCartLocationRequestDto,
-  IValidateCartRequestDto,
+import {
+  CART_SESSION_TOKEN_HEADER,
+  type IAcknowledgeCartPricesRequestDto,
+  type IAddCartItemRequestDto,
+  type IApiErrorDetail,
+  type IApiErrorResponse,
+  type IApiResponse,
+  type ICartSummaryDto,
+  type ICartValidationResultDto,
+  type IUpdateCartItemQuantityRequestDto,
+  type IUpdateCartLocationRequestDto,
+  type IValidateCartRequestDto,
 } from '@thehomez/shared-types';
 import type { AuthorizedFetchFn } from './address-client.js';
 
@@ -55,15 +56,23 @@ export class CartApiError extends Error {
 export interface CartClientOptions {
   basePath?: string;
   fetchWithAuth: AuthorizedFetchFn;
+  /** Returns the active guest UUID v4 token when unauthenticated, or null when authenticated. */
+  getGuestSessionToken?: () => string | null;
+  /** Rotates and returns a fresh guest UUID v4 token if the server rejects a guest token. */
+  onInvalidGuestToken?: () => string | null;
 }
 
 export class CartClient {
   private readonly basePath: string;
   private readonly fetchWithAuth: AuthorizedFetchFn;
+  private readonly getGuestSessionToken?: () => string | null;
+  private readonly onInvalidGuestToken?: () => string | null;
 
   constructor(options: CartClientOptions) {
     this.basePath = (options.basePath ?? '/cart').replace(/\/+$/, '');
     this.fetchWithAuth = options.fetchWithAuth;
+    this.getGuestSessionToken = options.getGuestSessionToken;
+    this.onInvalidGuestToken = options.onInvalidGuestToken;
   }
 
   private async request<T>(
@@ -73,12 +82,15 @@ export class CartClient {
       body?: unknown;
       signal?: AbortSignal;
     },
+    retriedGuestToken = false,
   ): Promise<T> {
     const endpoint = `${this.basePath}${pathSuffix}`;
     const hasBody = options.body !== undefined;
+    const guestToken = this.getGuestSessionToken?.() ?? null;
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...(guestToken ? { [CART_SESSION_TOKEN_HEADER]: guestToken } : {}),
     };
 
     let response: Response;
@@ -117,6 +129,20 @@ export class CartClient {
     if (!response.ok) {
       const errorPayload = payload as IApiErrorResponse | null;
       const errorCode = errorPayload?.error?.code || `HTTP_${response.status}`;
+
+      if (
+        !retriedGuestToken &&
+        guestToken &&
+        this.onInvalidGuestToken &&
+        response.status === 400 &&
+        (errorCode === 'INVALID_CART_TOKEN' || errorCode === 'CART_TOKEN_REQUIRED')
+      ) {
+        const rotated = this.onInvalidGuestToken();
+        if (rotated) {
+          return this.request<T>(pathSuffix, options, true);
+        }
+      }
+
       const errorMessage =
         errorPayload?.error?.message ||
         (response.status === 401

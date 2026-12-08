@@ -20,6 +20,7 @@ import { Footer } from './components/layout/Footer.js';
 import { LocationModal } from './components/location/LocationModal.js';
 import { CustomerAuthModal } from './components/auth/CustomerAuthModal.js';
 import { CustomerLoginView } from './components/auth/CustomerLoginView.js';
+import { CartDrawer } from './components/cart/CartDrawer.js';
 import { ProtectedRoute } from './routing/ProtectedRoute.js';
 import { getRedirectTargetFromSearch } from './routing/redirect-utils.js';
 import { HomeView } from './views/HomeView.js';
@@ -27,6 +28,8 @@ import { ProductListingView } from './views/ProductListingView.js';
 import { ProductDetailView } from './views/ProductDetailView.js';
 import { CustomerAccountView } from './views/CustomerAccountView.js';
 import { CustomerAddressesView } from './views/CustomerAddressesView.js';
+import { CustomerOrdersView } from './views/CustomerOrdersView.js';
+import { CustomerOrderDetailView } from './views/CustomerOrderDetailView.js';
 import { CartView } from './views/CartView.js';
 import { CheckoutPreparationView } from './views/CheckoutPreparationView.js';
 import './styles/customer.css';
@@ -118,7 +121,7 @@ const SessionNoticeBanner: React.FC = () => {
 };
 
 const MainRouter: React.FC = () => {
-  const { currentView, navigateToLogin } = useStorefront();
+  const { currentView, selectedOrderNumber, navigateToLogin } = useStorefront();
 
   return (
     <main className="thz-main-content" role="main">
@@ -135,6 +138,24 @@ const MainRouter: React.FC = () => {
           <CustomerAccountView />
         </ProtectedRoute>
       )}
+      {currentView === 'orders' && (
+        <ProtectedRoute
+          onRedirectToLogin={(requestedPath) => {
+            navigateToLogin(requestedPath, { replace: true });
+          }}
+        >
+          <CustomerOrdersView />
+        </ProtectedRoute>
+      )}
+      {currentView === 'order-detail' && (
+        <ProtectedRoute
+          onRedirectToLogin={(requestedPath) => {
+            navigateToLogin(requestedPath, { replace: true });
+          }}
+        >
+          <CustomerOrderDetailView orderNumber={selectedOrderNumber} />
+        </ProtectedRoute>
+      )}
       {currentView === 'addresses' && (
         <ProtectedRoute
           onRedirectToLogin={(requestedPath) => {
@@ -144,15 +165,7 @@ const MainRouter: React.FC = () => {
           <CustomerAddressesView />
         </ProtectedRoute>
       )}
-      {currentView === 'cart' && (
-        <ProtectedRoute
-          onRedirectToLogin={(requestedPath) => {
-            navigateToLogin(requestedPath, { replace: true });
-          }}
-        >
-          <CartView />
-        </ProtectedRoute>
-      )}
+      {currentView === 'cart' && <CartView />}
       {currentView === 'checkout' && (
         <ProtectedRoute onRedirectToLogin={(requestedPath) => navigateToLogin(requestedPath, { replace: true })}>
           <CheckoutPreparationView />
@@ -171,6 +184,7 @@ export const App: React.FC<AppProps> = ({ authClient, skipInitialRestore = false
             <Header />
             <SessionNoticeBanner />
             <MainRouter />
+            <CartDrawer />
             <CustomerAuthModal />
             <LocationModal />
             <Footer />

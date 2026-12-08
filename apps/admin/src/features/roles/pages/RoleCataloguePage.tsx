@@ -32,7 +32,14 @@ function RoleCard({ role }: { role: IRoleCatalogueItem }) {
           </Text>
         </Space>
       }
-      extra={<Tag color={role.isSystemManaged ? 'blue' : 'default'}>{role.userType}</Tag>}
+      extra={
+        <Space size={4}>
+          <Tag color={role.isSystemManaged ? 'blue' : 'default'}>{role.userType}</Tag>
+          <Tag color={role.isSystemManaged ? 'purple' : 'default'}>
+            {role.isSystemManaged ? 'System-Managed' : 'Read-Only'}
+          </Tag>
+        </Space>
+      }
     >
       {role.description ? <Paragraph>{role.description}</Paragraph> : null}
       <Space size={[6, 8]} wrap aria-label={`${role.code} permissions`}>
@@ -120,6 +127,13 @@ export function RoleCataloguePage() {
             </div>
           </Space>
         </header>
+
+        <Alert
+          type="info"
+          showIcon
+          message="Read-Only Access Governance"
+          description="System-managed roles and permission matrices are centrally governed and cannot be edited or escalated from the Admin UI. Staff role assignments are managed outside this directory."
+        />
 
         {accessDenied ? (
           <Alert

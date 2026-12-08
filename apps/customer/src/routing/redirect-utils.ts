@@ -8,9 +8,14 @@
 export const LOGIN_ROUTE_PATH = '/login';
 export const ACCOUNT_ROUTE_PATH = '/account';
 export const ADDRESSES_ROUTE_PATH = '/account/addresses';
+export const ORDERS_ROUTE_PATH = '/account/orders';
 export const CART_ROUTE_PATH = '/cart';
 export const CHECKOUT_PREPARE_ROUTE_PATH = '/checkout/prepare';
 export const DEFAULT_POST_LOGIN_PATH = '/';
+
+export function buildOrderDetailPath(orderNumber: string): string {
+  return `${ORDERS_ROUTE_PATH}/${encodeURIComponent(orderNumber.trim())}`;
+}
 
 /**
  * Validates and normalizes an internal redirect target.

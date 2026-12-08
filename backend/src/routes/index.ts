@@ -45,6 +45,8 @@ export * from './partner-availability.routes.js';
 export * from './storefront.schemas.js';
 export * from './storefront.routes.js';
 export * from './customer-address.routes.js';
+export * from './customer-profile.routes.js';
+export * from './customer-order.routes.js';
 export * from './cart.routes.js';
 export * from './checkout.routes.js';
 export * from './admin-partner-application.routes.js';

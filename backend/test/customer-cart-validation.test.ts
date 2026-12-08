@@ -35,6 +35,8 @@ import {
 } from '../src/models/product-variant.model.js';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../src/models/service-area.model.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
+import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
 import { TokenService, hashToken } from '../src/services/token/token.service.js';
 
@@ -197,6 +199,30 @@ describe('Milestone 5B.3: Cart Validation & Price Acknowledgement (Backend)', ()
       await ServiceAreaModel.deleteMany({ _id: { $in: createdServiceAreaIds } });
     }
     if (createdUserIds.length > 0) {
+      const userCartIds = (
+        await CartModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (userCartIds.length > 0) await CartModel.deleteMany({ _id: { $in: userCartIds } });
+      const userSnapshotIds = (
+        await CartValidationSnapshotModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (userSnapshotIds.length > 0) await CartValidationSnapshotModel.deleteMany({ _id: { $in: userSnapshotIds } });
+      const userSessionIds = (
+        await CheckoutSessionModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (userSessionIds.length > 0) await CheckoutSessionModel.deleteMany({ _id: { $in: userSessionIds } });
+      const userAddressIds = (
+        await CustomerAddressModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (userAddressIds.length > 0) await CustomerAddressModel.deleteMany({ _id: { $in: userAddressIds } });
+      const adminSessionIds = (
+        await AdminSessionModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (adminSessionIds.length > 0) await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+      const refreshIds = (
+        await RefreshTokenModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (refreshIds.length > 0) await RefreshTokenModel.deleteMany({ _id: { $in: refreshIds } });
       await UserModel.deleteMany({ _id: { $in: createdUserIds } });
     }
   }
@@ -220,19 +246,6 @@ describe('Milestone 5B.3: Cart Validation & Price Acknowledgement (Backend)', ()
 
     if (!isDbConnected) return;
 
-    CartModel.schema.post('save', function (doc: any) {
-      if (doc?._id) createdCartIds.push(doc._id);
-    });
-    CartModel.schema.post('findOneAndUpdate', function (doc: any) {
-      if (doc?._id) createdCartIds.push(doc._id);
-    });
-    CartValidationSnapshotModel.schema.post('save', function (doc: any) {
-      if (doc?._id) createdSnapshotIds.push(doc._id);
-    });
-    CheckoutSessionModel.schema.post('save', function (doc: any) {
-      if (doc?._id) createdCheckoutSessionIds.push(doc._id);
-    });
-
     await cleanupTestFixtures();
     await seedApprovedUnits();
 
@@ -249,11 +262,19 @@ describe('Milestone 5B.3: Cart Validation & Price Acknowledgement (Backend)', ()
       status: UserStatus.ACTIVE,
       roles: [],
     });
+    const partnerGuardDoc = await PartnerModel.create({
+      businessName: 'CartValTestPartnerGuardDoc',
+      phone: `${testPhonePrefix}90005`,
+      serviceAreaIds: [],
+      status: 'ACTIVE',
+    });
+    createdPartnerIds.push(partnerGuardDoc._id);
+
     partnerUser = await UserModel.create({
       phone: `${testPhonePrefix}10005`,
       userType: UserType.PARTNER,
       status: UserStatus.ACTIVE,
-      partnerId: new mongoose.Types.ObjectId(),
+      partnerId: partnerGuardDoc._id,
       roles: [],
     });
     staffUser = await UserModel.create({
@@ -268,7 +289,8 @@ describe('Milestone 5B.3: Cart Validation & Price Acknowledgement (Backend)', ()
     tokenA = tokenService.signAccessToken(customerA);
     tokenB = tokenService.signAccessToken(customerB);
     partnerToken = tokenService.signAccessToken(partnerUser);
-    staffToken = tokenService.signAccessToken(staffUser);
+    const staffTokens = await tokenService.generateTokenPair(staffUser);
+    staffToken = staffTokens.accessToken;
 
     // Service Areas
     saServiceable = await ServiceAreaModel.create({
@@ -540,27 +562,31 @@ describe('Milestone 5B.3: Cart Validation & Price Acknowledgement (Backend)', ()
   beforeEach(async () => {
     if (!isDbConnected) return;
 
-    // Clear all carts between tests
-    if (createdCartIds.length > 0) {
-      const ids = [...createdCartIds];
-      createdCartIds.length = 0;
-      await CartModel.deleteMany({ _id: { $in: ids } });
+    const ownerIds = [customerA._id, customerB._id];
+    const userCartIds = (await CartModel.find({ userId: { $in: ownerIds } }).select('_id').lean()).map((d) => d._id);
+    const cartIdsToDelete = [...createdCartIds, ...userCartIds];
+    createdCartIds.length = 0;
+    if (cartIdsToDelete.length > 0) {
+      await CartModel.deleteMany({ _id: { $in: cartIdsToDelete } });
     }
-    if (createdSnapshotIds.length > 0) {
-      const ids = [...createdSnapshotIds];
-      createdSnapshotIds.length = 0;
-      await CartValidationSnapshotModel.deleteMany({ _id: { $in: ids } });
+    const userSnapshotIds = (await CartValidationSnapshotModel.find({ userId: { $in: ownerIds } }).select('_id').lean()).map((d) => d._id);
+    const snapshotIdsToDelete = [...createdSnapshotIds, ...userSnapshotIds];
+    createdSnapshotIds.length = 0;
+    if (snapshotIdsToDelete.length > 0) {
+      await CartValidationSnapshotModel.deleteMany({ _id: { $in: snapshotIdsToDelete } });
     }
-    if (createdCheckoutSessionIds.length > 0) {
-      const ids = [...createdCheckoutSessionIds];
-      createdCheckoutSessionIds.length = 0;
-      await CheckoutSessionModel.deleteMany({ _id: { $in: ids } });
+    const userSessionIds = (await CheckoutSessionModel.find({ userId: { $in: ownerIds } }).select('_id').lean()).map((d) => d._id);
+    const sessionIdsToDelete = [...createdCheckoutSessionIds, ...userSessionIds];
+    createdCheckoutSessionIds.length = 0;
+    if (sessionIdsToDelete.length > 0) {
+      await CheckoutSessionModel.deleteMany({ _id: { $in: sessionIdsToDelete } });
     }
 
-    // Clear addresses
-    if (createdAddressIds.length > 0) {
-      await CustomerAddressModel.deleteMany({ _id: { $in: createdAddressIds } });
-      createdAddressIds.length = 0;
+    const userAddressIds = (await CustomerAddressModel.find({ userId: { $in: ownerIds } }).select('_id').lean()).map((d) => d._id);
+    const addressIdsToDelete = [...createdAddressIds, ...userAddressIds];
+    createdAddressIds.length = 0;
+    if (addressIdsToDelete.length > 0) {
+      await CustomerAddressModel.deleteMany({ _id: { $in: addressIdsToDelete } });
     }
 
     // Restore customerA/B roles, discreteProduct, and pricing to baseline

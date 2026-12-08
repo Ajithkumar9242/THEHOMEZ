@@ -7,6 +7,8 @@ import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/database/database.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
+import { PartnerModel } from '../src/models/partner.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
 import { PhoneOtpModel } from '../src/models/phone-otp.model.js';
 import { OtpLockoutModel } from '../src/models/otp-lockout.model.js';
 import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
@@ -36,10 +38,8 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
 
   // Tracked In-Memory Document IDs for Current-Run Positive Ownership
   const createdRoleIds: mongoose.Types.ObjectId[] = [];
+  const createdPartnerIds: mongoose.Types.ObjectId[] = [];
   const createdUserIds: mongoose.Types.ObjectId[] = [];
-  const createdTokenIds: mongoose.Types.ObjectId[] = [];
-  const createdOtpIds: mongoose.Types.ObjectId[] = [];
-  const createdLockoutIds: mongoose.Types.ObjectId[] = [];
 
   beforeAll(async () => {
     try {
@@ -53,19 +53,6 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
     rbacService = new RbacService();
 
     if (isDbConnected) {
-      UserModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdUserIds.push(doc._id);
-      });
-      RefreshTokenModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdTokenIds.push(doc._id);
-      });
-      PhoneOtpModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdOtpIds.push(doc._id);
-      });
-      OtpLockoutModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdLockoutIds.push(doc._id);
-      });
-
       // Create isolated test role with RBAC_MANAGE permission
       const adminRole = await RoleModel.create({
         code: 'AUTH_CTRL_ADMIN',
@@ -76,12 +63,20 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
       });
       createdRoleIds.push(adminRole._id);
 
+      const partnerDoc = await PartnerModel.create({
+        businessName: 'Auth Ctrl Test Partner',
+        phone: '+919555590002',
+        serviceAreaIds: [],
+        status: 'ACTIVE',
+      });
+      createdPartnerIds.push(partnerDoc._id);
+
       // Create pre-provisioned Partner account
       preProvisionedPartner = await UserModel.create({
         phone: partnerPhone,
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
-        partnerId: new mongoose.Types.ObjectId(),
+        partnerId: partnerDoc._id,
         roles: [],
       });
 
@@ -93,6 +88,8 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
         email: 'staff.admin@thehomez.com',
         roles: ['AUTH_CTRL_ADMIN'],
       });
+
+      createdUserIds.push(preProvisionedPartner._id, preProvisionedStaff._id);
     }
 
     // Standard application instance
@@ -105,25 +102,39 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
 
   afterAll(async () => {
     if (isDbConnected) {
-      if (createdTokenIds.length > 0) {
-        const tIds = [...createdTokenIds];
-        createdTokenIds.length = 0;
-        await RefreshTokenModel.deleteMany({ _id: { $in: tIds } });
+      const testPhones = [customerPhone, partnerPhone, staffPhone, nonExistentPhone];
+      const testUsers = await UserModel.find({ phone: { $in: testPhones } }).select('_id').lean();
+      const allUserIds = Array.from(
+        new Set([...createdUserIds.map((id) => id.toString()), ...testUsers.map((u) => u._id.toString())]),
+      ).map((id) => new mongoose.Types.ObjectId(id));
+
+      if (allUserIds.length > 0) {
+        const tokenIds = (
+          await RefreshTokenModel.find({ userId: { $in: allUserIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (tokenIds.length > 0) await RefreshTokenModel.deleteMany({ _id: { $in: tokenIds } });
+
+        const adminSessionIds = (
+          await AdminSessionModel.find({ userId: { $in: allUserIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (adminSessionIds.length > 0) await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+
+        await UserModel.deleteMany({ _id: { $in: allUserIds } });
       }
-      if (createdUserIds.length > 0) {
-        const uIds = [...createdUserIds];
-        createdUserIds.length = 0;
-        await UserModel.deleteMany({ _id: { $in: uIds } });
-      }
-      if (createdOtpIds.length > 0) {
-        const oIds = [...createdOtpIds];
-        createdOtpIds.length = 0;
-        await PhoneOtpModel.deleteMany({ _id: { $in: oIds } });
-      }
-      if (createdLockoutIds.length > 0) {
-        const lIds = [...createdLockoutIds];
-        createdLockoutIds.length = 0;
-        await OtpLockoutModel.deleteMany({ _id: { $in: lIds } });
+      const otpIds = (
+        await PhoneOtpModel.find({ phone: { $in: testPhones } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (otpIds.length > 0) await PhoneOtpModel.deleteMany({ _id: { $in: otpIds } });
+
+      const lockoutIds = (
+        await OtpLockoutModel.find({ phone: { $in: testPhones } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (lockoutIds.length > 0) await OtpLockoutModel.deleteMany({ _id: { $in: lockoutIds } });
+
+      if (createdPartnerIds.length > 0) {
+        const pIds = [...createdPartnerIds];
+        createdPartnerIds.length = 0;
+        await PartnerModel.deleteMany({ _id: { $in: pIds } });
       }
       if (createdRoleIds.length > 0) {
         const rIds = [...createdRoleIds];
@@ -355,15 +366,16 @@ describe('Auth Routes & Controllers — Step 6 Endpoints & Contracts', () => {
       ).toBeNull();
     });
 
-    it('returns uniform response without dispatching OTP for non-existent STAFF account (anti-enumeration)', async () => {
+    it('rejects OTP request for STAFF accounts with 403 STAFF_OTP_DISABLED without dispatching OTP', async () => {
       if (!isDbConnected) return;
 
       const res = await request(app)
         .post('/api/v1/auth/otp/request')
         .send({ phone: nonExistentPhone, userType: UserType.STAFF });
 
-      expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('STAFF_OTP_DISABLED');
       expect(MockOtpProvider.getLatestCapturedOtp(nonExistentPhone)).toBeUndefined();
       expect(
         await PhoneOtpModel.findOne({ phone: nonExistentPhone, userType: UserType.STAFF }),

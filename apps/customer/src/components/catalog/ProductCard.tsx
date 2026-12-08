@@ -15,7 +15,6 @@ import type { IStorefrontProductCard } from '@thehomez/shared-types';
 import { formatPaiseToINR } from '@thehomez/shared-types';
 import { AvailabilityBadge } from './AvailabilityBadge.js';
 import { useStorefront } from '../../context/StorefrontContext.js';
-import { useOptionalAuthContext } from '../auth/AuthUiContext.js';
 import { buildCartAddKey, useOptionalCart } from '../../context/CartContext.js';
 import { mapCartApiErrorMessage } from '../cart/cart-quantity.utils.js';
 
@@ -25,7 +24,6 @@ export interface ProductCardProps {
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const { navigateToProduct, navigateToCart, pincode, isServiceable } = useStorefront();
-  const auth = useOptionalAuthContext();
   const cartCtx = useOptionalCart();
 
   const [cardAddState, setCardAddState] = useState<{
@@ -56,12 +54,6 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   const handleQuickAdd = async () => {
     if (product.hasVariants || !cartCtx || isAddingThisCard) return;
-
-    if (!auth?.isAuthenticated) {
-      auth?.clearError();
-      auth?.openAuthModal();
-      return;
-    }
 
     setCardAddState({ status: 'idle' });
     try {

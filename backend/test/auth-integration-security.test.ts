@@ -15,6 +15,8 @@ import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/database/database.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
+import { PartnerModel } from '../src/models/partner.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
 import { PhoneOtpModel } from '../src/models/phone-otp.model.js';
 import { OtpLockoutModel } from '../src/models/otp-lockout.model.js';
 import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
@@ -79,25 +81,6 @@ describe('Step 7: Route Integration & Comprehensive Security Regression Suite', 
     tokenService = new TokenService();
 
     if (isDbConnected) {
-      UserModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdUserIds.push(doc._id);
-      });
-      RoleModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdRoleIds.push(doc._id);
-      });
-      RefreshTokenModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdTokenIds.push(doc._id);
-      });
-      PhoneOtpModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdOtpIds.push(doc._id);
-      });
-      OtpLockoutModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdLockoutIds.push(doc._id);
-      });
-      TestPartnerOrderModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdOrderIds.push(doc._id);
-      });
-
       // 2. Seed test roles
       const seededRoles = await RoleModel.create([
         {
@@ -121,8 +104,20 @@ describe('Step 7: Route Integration & Comprehensive Security Regression Suite', 
       ]);
       createdRoleIds.push(...seededRoles.map((r) => r._id));
 
-      partnerIdA = new mongoose.Types.ObjectId();
-      partnerIdB = new mongoose.Types.ObjectId();
+      const partnerDocA = await PartnerModel.create({
+        businessName: 'Sec Test Partner A',
+        phone: '+919444490003',
+        serviceAreaIds: [],
+        status: 'ACTIVE',
+      });
+      const partnerDocB = await PartnerModel.create({
+        businessName: 'Sec Test Partner B',
+        phone: '+919444490004',
+        serviceAreaIds: [],
+        status: 'ACTIVE',
+      });
+      partnerIdA = partnerDocA._id;
+      partnerIdB = partnerDocB._id;
 
       // 3. Pre-provision test accounts
       existingPartnerUser = await UserModel.create({
@@ -154,6 +149,13 @@ describe('Step 7: Route Integration & Comprehensive Security Regression Suite', 
         userType: UserType.CUSTOMER,
         status: UserStatus.SUSPENDED,
       });
+
+      createdUserIds.push(
+        existingPartnerUser._id,
+        existingStaffAdminUser._id,
+        existingStaffPlainUser._id,
+        suspendedCustomerUser._id,
+      );
 
       // 4. Seed partner orders for database-level query isolation test
       const createdOrders = await TestPartnerOrderModel.create([
@@ -207,25 +209,44 @@ describe('Step 7: Route Integration & Comprehensive Security Regression Suite', 
 
   afterAll(async () => {
     if (isDbConnected) {
-      if (createdTokenIds.length > 0) {
-        const tIds = [...createdTokenIds];
-        createdTokenIds.length = 0;
-        await RefreshTokenModel.deleteMany({ _id: { $in: tIds } });
+      const testPhones = [
+        multiIdentityPhone,
+        customerOnlyPhone,
+        partnerOnlyPhone,
+        staffOnlyPhone,
+        suspendedPhone,
+        '+919444400099',
+      ];
+      const testUsers = await UserModel.find({ phone: { $in: testPhones } }).select('_id').lean();
+      const allUserIds = Array.from(
+        new Set([...createdUserIds.map((id) => id.toString()), ...testUsers.map((u) => u._id.toString())]),
+      ).map((id) => new mongoose.Types.ObjectId(id));
+
+      if (allUserIds.length > 0) {
+        const tokenIds = (
+          await RefreshTokenModel.find({ userId: { $in: allUserIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (tokenIds.length > 0) await RefreshTokenModel.deleteMany({ _id: { $in: tokenIds } });
+
+        const adminSessionIds = (
+          await AdminSessionModel.find({ userId: { $in: allUserIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (adminSessionIds.length > 0) await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+
+        await UserModel.deleteMany({ _id: { $in: allUserIds } });
       }
-      if (createdUserIds.length > 0) {
-        const uIds = [...createdUserIds];
-        createdUserIds.length = 0;
-        await UserModel.deleteMany({ _id: { $in: uIds } });
-      }
-      if (createdOtpIds.length > 0) {
-        const oIds = [...createdOtpIds];
-        createdOtpIds.length = 0;
-        await PhoneOtpModel.deleteMany({ _id: { $in: oIds } });
-      }
-      if (createdLockoutIds.length > 0) {
-        const lIds = [...createdLockoutIds];
-        createdLockoutIds.length = 0;
-        await OtpLockoutModel.deleteMany({ _id: { $in: lIds } });
+      const otpIds = (
+        await PhoneOtpModel.find({ phone: { $in: testPhones } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (otpIds.length > 0) await PhoneOtpModel.deleteMany({ _id: { $in: otpIds } });
+
+      const lockoutIds = (
+        await OtpLockoutModel.find({ phone: { $in: testPhones } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (lockoutIds.length > 0) await OtpLockoutModel.deleteMany({ _id: { $in: lockoutIds } });
+
+      if (partnerIdA || partnerIdB) {
+        await PartnerModel.deleteMany({ _id: { $in: [partnerIdA, partnerIdB].filter(Boolean) } });
       }
       if (createdRoleIds.length > 0) {
         const rIds = [...createdRoleIds];
@@ -353,20 +374,17 @@ describe('Step 7: Route Integration & Comprehensive Security Regression Suite', 
     it('authenticates pre-provisioned STAFF administrator and grants administrative role access', async () => {
       if (!isDbConnected) return;
 
-      // 1. Request OTP
-      await request(app)
+      // 1. Verify STAFF phone OTP login is disabled
+      const otpReqRes = await request(app)
         .post('/api/v1/auth/otp/request')
         .send({ phone: staffOnlyPhone, userType: UserType.STAFF });
 
-      const otp = MockOtpProvider.getLatestCapturedOtp(staffOnlyPhone);
+      expect(otpReqRes.status).toBe(403);
+      expect(otpReqRes.body.error.code).toBe('STAFF_OTP_DISABLED');
 
-      // 2. Verify OTP
-      const verifyRes = await request(app)
-        .post('/api/v1/auth/otp/verify')
-        .send({ phone: staffOnlyPhone, otp, userType: UserType.STAFF });
-
-      expect(verifyRes.status).toBe(200);
-      const token = verifyRes.body.data.tokens.accessToken;
+      // 2. Issue AdminSession-backed STAFF token pair
+      const staffTokens = await tokenService.generateTokenPair(existingStaffAdminUser);
+      const token = staffTokens.accessToken;
 
       // 3. Access administrative discovery endpoint
       const rolesRes = await request(app)

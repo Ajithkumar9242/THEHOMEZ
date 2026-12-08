@@ -285,11 +285,11 @@ describe('Customer Cart Frontend (Milestone 5B.2)', () => {
     vi.restoreAllMocks();
   });
 
-  it('redirects unauthenticated /cart visitor to /login?redirect=%2Fcart and restores /cart after OTP verification', async () => {
+  it('allows unauthenticated guest visitor to access /cart with X-Cart-Session-Token without redirecting to /login', async () => {
     window.history.replaceState(null, '', '/cart');
-    const user = makeCustomerUser();
+    let capturedGuestToken: string | null = null;
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
       if (url === '/api/v1/auth/refresh') {
         return jsonResponse(
@@ -297,23 +297,10 @@ describe('Customer Cart Frontend (Milestone 5B.2)', () => {
           400,
         );
       }
-      if (url === '/api/v1/auth/otp/request') {
-        return jsonResponse({
-          success: true,
-          data: { cooldownSeconds: 60, expiresInSeconds: 300, message: 'Sent' },
-        });
-      }
-      if (url === '/api/v1/auth/otp/verify') {
-        return jsonResponse({
-          success: true,
-          data: {
-            tokens: { accessToken: 'otp-jwt', expiresIn: 900, tokenType: 'Bearer' },
-            user,
-          },
-        });
-      }
       if (url === '/api/v1/cart') {
-        return jsonResponse({ success: true, data: makeCartSummary({ items: [] }) });
+        const headers = new Headers(init?.headers);
+        capturedGuestToken = headers.get('X-Cart-Session-Token');
+        return jsonResponse({ success: true, data: makeCartSummary({ ownerType: 'GUEST', items: [] }) });
       }
       const pub = mockPublicStorefront(url);
       if (pub) return pub;
@@ -322,26 +309,11 @@ describe('Customer Cart Frontend (Milestone 5B.2)', () => {
 
     render(<App />);
 
-    expect(
-      await screen.findByRole('heading', { name: /Sign in with mobile number/i }),
-    ).toBeInTheDocument();
-    expect(window.location.pathname).toBe('/login');
-    expect(window.location.search).toBe('?redirect=%2Fcart');
-
-    fireEvent.change(screen.getByRole('textbox', { name: /Mobile number/i }), {
-      target: { value: '9876543210' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
-    expect(await screen.findByLabelText(/Digit 1 of 6/i)).toBeInTheDocument();
-    for (let i = 0; i < 6; i++) {
-      fireEvent.change(screen.getByLabelText(`Digit ${i + 1} of 6`), {
-        target: { value: String(i + 1) },
-      });
-    }
-    fireEvent.click(screen.getByRole('button', { name: /Verify & Continue/i }));
-
     expect(await screen.findByRole('heading', { name: /Your cart is empty/i })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/cart');
+    expect(capturedGuestToken).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
   });
 
   it('shows loading skeleton then empty state, and recovers cleanly from initial API error via Retry', async () => {
@@ -800,14 +772,12 @@ describe('Customer Cart Frontend (Milestone 5B.2)', () => {
     expect(screen.queryByRole('button', { name: /Proceed to Checkout/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Acknowledge Price/i })).not.toBeInTheDocument();
 
-    // Triggering a mutation when access token & refresh cookie are expired redirects to /login?redirect=%2Fcart
+    // Triggering a mutation when access token & refresh cookie are expired clears auth session and shows Session Notice
     const removeButtons = screen.getAllByRole('button', { name: /Remove .* from cart/i });
     fireEvent.click(removeButtons[1]!);
 
-    await waitFor(() => {
-      expect(window.location.pathname).toBe('/login');
-    });
-    expect(window.location.search).toBe('?redirect=%2Fcart');
+    expect(await screen.findByText(/Session Notice:/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/cart');
   });
 
   it('enforces >= 44px touch targets and responsive layout rules for Cart controls in customer.css', () => {

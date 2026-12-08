@@ -779,10 +779,9 @@ describe('Customer Cart Validation & Price Acknowledgement (Milestone 5B.3)', ()
       await screen.findByText(/Too many cart requests in a short time/i),
     ).toBeInTheDocument();
 
-    // Second attempt triggers 401 -> redirects to /login?redirect=%2Fcart
+    // Second attempt triggers 401 -> clears auth session and shows Session Notice on /cart
     fireEvent.click(screen.getByRole('button', { name: 'Validate Cart' }));
-    await waitFor(() => {
-      expect(window.location.pathname).toBe('/login');
-    });
+    expect(await screen.findByText(/Session Notice:/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/cart');
   });
 });

@@ -25,7 +25,7 @@ import {
 } from '../components/cart/index.js';
 
 export const CartView: React.FC = () => {
-  const { authorizedFetch } = useAuth();
+  const { authorizedFetch, isAuthenticated, status, openAuthModal } = useAuth();
   const {
     pincode,
     openLocationModal,
@@ -69,15 +69,25 @@ export const CartView: React.FC = () => {
   const [savedAddresses, setSavedAddresses] = useState<ICustomerAddressDto[] | null>(null);
   const [isLoadingAddresses, setIsLoadingAddresses] = useState(false);
   const [addressLoadError, setAddressLoadError] = useState<string | null>(null);
-  const didInitialLoadRef = useRef(false);
+  const lastLoadedAuthKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (didInitialLoadRef.current) return;
-    didInitialLoadRef.current = true;
+    if (status === 'initializing') return;
+    const authKey = isAuthenticated ? 'auth' : 'guest';
+    if (lastLoadedAuthKeyRef.current === authKey) return;
+    lastLoadedAuthKeyRef.current = authKey;
+    if (!isAuthenticated) {
+      setSavedAddresses(null);
+      setAddressLoadError(null);
+    }
     void loadCart({ syncPincodeIfSet: pincode });
-  }, [loadCart, pincode]);
+  }, [status, isAuthenticated, loadCart, pincode]);
 
   const handleLoadSavedAddresses = useCallback(async () => {
+    if (!isAuthenticated) {
+      setAddressLoadError('Sign in with OTP to validate against your saved delivery addresses.');
+      return;
+    }
     setIsLoadingAddresses(true);
     setAddressLoadError(null);
     try {
@@ -92,7 +102,7 @@ export const CartView: React.FC = () => {
     } finally {
       setIsLoadingAddresses(false);
     }
-  }, [addressClient]);
+  }, [addressClient, isAuthenticated]);
 
   const handleRetry = () => {
     void loadCart({ syncPincodeIfSet: pincode });
@@ -334,6 +344,7 @@ export const CartView: React.FC = () => {
               isValidationStale={isValidationStale}
               hasCurrentValidationSnapshot={hasCurrentValidationSnapshot}
               isCartBusy={isMutatingCart}
+              isAuthenticated={isAuthenticated}
               savedAddresses={savedAddresses}
               isLoadingAddresses={isLoadingAddresses}
               addressLoadError={addressLoadError}
@@ -341,7 +352,7 @@ export const CartView: React.FC = () => {
               onValidateCart={validateCart}
               onInvalidateValidation={invalidateValidation}
               onAcknowledgePrices={acknowledgePrices}
-              onOpenAddresses={navigateToAddresses}
+              onOpenAddresses={isAuthenticated ? navigateToAddresses : openAuthModal}
               onOpenLocationModal={openLocationModal}
             />
 

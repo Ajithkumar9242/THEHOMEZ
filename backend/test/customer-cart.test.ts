@@ -31,6 +31,8 @@ import {
 import { RoleModel } from '../src/models/role.model.js';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../src/models/service-area.model.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
+import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
 import { TokenService, hashToken } from '../src/services/token/token.service.js';
 import { CartController } from '../src/controllers/cart.controller.js';
@@ -159,6 +161,24 @@ describe('Milestone 5B.2: Customer Cart (Backend)', () => {
       await ServiceAreaModel.deleteMany({ _id: { $in: createdServiceAreaIds } });
     }
     if (createdUserIds.length > 0) {
+      const userCartIds = (
+        await CartModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (userCartIds.length > 0) {
+        await CartModel.deleteMany({ _id: { $in: userCartIds } });
+      }
+      const adminSessionIds = (
+        await AdminSessionModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (adminSessionIds.length > 0) {
+        await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+      }
+      const refreshIds = (
+        await RefreshTokenModel.find({ userId: { $in: createdUserIds } }).select('_id').lean()
+      ).map((d) => d._id);
+      if (refreshIds.length > 0) {
+        await RefreshTokenModel.deleteMany({ _id: { $in: refreshIds } });
+      }
       await UserModel.deleteMany({ _id: { $in: createdUserIds } });
     }
     if (createdRoleIds.length > 0) {
@@ -224,11 +244,19 @@ describe('Milestone 5B.2: Customer Cart (Backend)', () => {
       status: UserStatus.PENDING_VERIFICATION,
       roles: [],
     });
+    const partnerGuardDoc = await PartnerModel.create({
+      businessName: 'CartTestPartnerGuardDoc',
+      phone: `${partnerPhonePrefix}90005`,
+      serviceAreaIds: [],
+      status: 'ACTIVE',
+    });
+    createdPartnerIds.push(partnerGuardDoc._id);
+
     partnerUser = await UserModel.create({
       phone: `${testPhonePrefix}00005`,
       userType: UserType.PARTNER,
       status: UserStatus.ACTIVE,
-      partnerId: new mongoose.Types.ObjectId(),
+      partnerId: partnerGuardDoc._id,
       roles: [],
     });
     staffUser = await UserModel.create({
@@ -252,7 +280,8 @@ describe('Milestone 5B.2: Customer Cart (Backend)', () => {
     suspendedToken = tokenService.signAccessToken(suspendedCustomer);
     pendingToken = tokenService.signAccessToken(pendingCustomer);
     partnerToken = tokenService.signAccessToken(partnerUser);
-    staffToken = tokenService.signAccessToken(staffUser);
+    const staffTokens = await tokenService.generateTokenPair(staffUser);
+    staffToken = staffTokens.accessToken;
 
     saRegional = await ServiceAreaModel.create({
       code: `${testSaPrefix}REGIONAL`,
@@ -551,10 +580,17 @@ describe('Milestone 5B.2: Customer Cart (Backend)', () => {
   beforeEach(async () => {
     if (!isDbConnected) return;
 
-    if (createdCartIds.length > 0) {
-      const ids = [...createdCartIds];
-      createdCartIds.length = 0;
-      await CartModel.deleteMany({ _id: { $in: ids } });
+    const userCartIds = (
+      await CartModel.find({
+        userId: { $in: [customerA._id, customerB._id, suspendedCustomer._id, pendingCustomer._id] },
+      })
+        .select('_id')
+        .lean()
+    ).map((d) => d._id);
+    const idsToDelete = [...createdCartIds, ...userCartIds];
+    createdCartIds.length = 0;
+    if (idsToDelete.length > 0) {
+      await CartModel.deleteMany({ _id: { $in: idsToDelete } });
     }
 
     // Reset customerA/B roles cleanly and ensure discreteProduct/variant/pricing baseline state

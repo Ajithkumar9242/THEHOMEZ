@@ -13,6 +13,9 @@ import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/database/database.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
+import { PartnerModel } from '../src/models/partner.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
+import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { getConfig } from '../src/config/env.js';
 import {
@@ -34,6 +37,7 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
   let pendingCustomer: IUserDocument;
   let activePartner: IUserDocument;
   let activeAdminStaff: IUserDocument;
+  let activeAdminToken: string;
 
   const testPhonePrefix = '+9192222';
   const rolePrefix = 'CG_TEST_';
@@ -41,6 +45,7 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
   // Tracked In-Memory Document IDs for Current-Run Positive Ownership
   const createdRoleIds: mongoose.Types.ObjectId[] = [];
   const createdUserIds: mongoose.Types.ObjectId[] = [];
+  const createdPartnerIds: mongoose.Types.ObjectId[] = [];
 
   beforeAll(async () => {
     try {
@@ -54,14 +59,7 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
     productionApp = createApp();
 
     if (isDbConnected) {
-      UserModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdUserIds.push(doc._id);
-      });
-      RoleModel.schema.post('save', function (doc: any) {
-        if (doc && doc._id) createdRoleIds.push(doc._id);
-      });
-
-      await RoleModel.create([
+      const roles = await RoleModel.create([
         {
           code: `${rolePrefix}SUPER_ADMIN`,
           name: 'Test Super Admin',
@@ -80,6 +78,15 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
           permissions: [],
         },
       ]);
+      createdRoleIds.push(...roles.map((r) => r._id));
+
+      const partnerDoc = await PartnerModel.create({
+        businessName: 'CG Test Active Partner',
+        phone: `${testPhonePrefix}90005`,
+        serviceAreaIds: [],
+        status: 'ACTIVE',
+      });
+      createdPartnerIds.push(partnerDoc._id);
 
       activeCustomerA = await UserModel.create({
         phone: `${testPhonePrefix}00001`,
@@ -113,7 +120,7 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
         phone: `${testPhonePrefix}00005`,
         userType: UserType.PARTNER,
         status: UserStatus.ACTIVE,
-        partnerId: new mongoose.Types.ObjectId(),
+        partnerId: partnerDoc._id,
         roles: [],
       });
 
@@ -123,6 +130,18 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
         status: UserStatus.ACTIVE,
         roles: [`${rolePrefix}SUPER_ADMIN`],
       });
+
+      createdUserIds.push(
+        activeCustomerA._id,
+        activeCustomerB._id,
+        suspendedCustomer._id,
+        pendingCustomer._id,
+        activePartner._id,
+        activeAdminStaff._id,
+      );
+
+      const staffTokens = await tokenService.generateTokenPair(activeAdminStaff);
+      activeAdminToken = staffTokens.accessToken;
     }
 
     // Isolated test Express app exercising middleware without introducing commerce routes
@@ -219,7 +238,20 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
       if (createdUserIds.length > 0) {
         const uIds = [...createdUserIds];
         createdUserIds.length = 0;
+        const adminSessionIds = (await AdminSessionModel.find({ userId: { $in: uIds } }).select('_id').lean()).map((d) => d._id);
+        if (adminSessionIds.length > 0) {
+          await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+        }
+        const refreshIds = (await RefreshTokenModel.find({ userId: { $in: uIds } }).select('_id').lean()).map((d) => d._id);
+        if (refreshIds.length > 0) {
+          await RefreshTokenModel.deleteMany({ _id: { $in: refreshIds } });
+        }
         await UserModel.deleteMany({ _id: { $in: uIds } });
+      }
+      if (createdPartnerIds.length > 0) {
+        const pIds = [...createdPartnerIds];
+        createdPartnerIds.length = 0;
+        await PartnerModel.deleteMany({ _id: { $in: pIds } });
       }
       if (createdRoleIds.length > 0) {
         const rIds = [...createdRoleIds];
@@ -390,11 +422,9 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
     it('rejects STAFF/Admin principal attempting a customer route with HTTP 403 CUSTOMER_IDENTITY_REQUIRED', async () => {
       if (!isDbConnected) return;
 
-      const adminToken = tokenService.signAccessToken(activeAdminStaff);
-
       const res = await request(testApp)
         .get('/test/customer/protected')
-        .set('Authorization', `Bearer ${adminToken}`);
+        .set('Authorization', `Bearer ${activeAdminToken}`);
 
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
@@ -411,10 +441,9 @@ describe('Stage 0B: Customer Commerce Security Foundation (Customer Principal Gu
       expect(partnerRes.status).toBe(403);
       expect(partnerRes.body.error.code).toBe(COMMERCE_ERROR_CODES.CUSTOMER_IDENTITY_REQUIRED);
 
-      const adminToken = tokenService.signAccessToken(activeAdminStaff);
       const adminRes = await request(testApp)
         .get('/test/customer/optional')
-        .set('Authorization', `Bearer ${adminToken}`);
+        .set('Authorization', `Bearer ${activeAdminToken}`);
       expect(adminRes.status).toBe(403);
       expect(adminRes.body.error.code).toBe(COMMERCE_ERROR_CODES.CUSTOMER_IDENTITY_REQUIRED);
     });

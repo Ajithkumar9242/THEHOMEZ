@@ -44,6 +44,7 @@ export interface IAuthTokens {
 export interface IAuthUser {
   id: string;
   phone: string;
+  name?: string;
   email?: string;
   userType: UserType;
   status: UserStatus;

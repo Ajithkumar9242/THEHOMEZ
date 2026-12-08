@@ -2,6 +2,7 @@
  * Customer Cart UI Components & Exact Quantity Helpers
  */
 
+export { CartDrawer } from './CartDrawer.js';
 export { CartItemRow, type CartItemRowProps } from './CartItemRow.js';
 export {
   CartSummaryCard,

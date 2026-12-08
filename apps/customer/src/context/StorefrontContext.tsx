@@ -30,7 +30,9 @@ import {
   CART_ROUTE_PATH,
   CHECKOUT_PREPARE_ROUTE_PATH,
   LOGIN_ROUTE_PATH,
+  ORDERS_ROUTE_PATH,
   buildLoginRedirectUrl,
+  buildOrderDetailPath,
   sanitizeRedirectPath,
 } from '../routing/redirect-utils.js';
 
@@ -42,11 +44,22 @@ export interface ServiceAreaSummary {
   state: string;
 }
 
-export type ViewType = 'home' | 'plp' | 'pdp' | 'login' | 'account' | 'addresses' | 'cart' | 'checkout';
+export type ViewType =
+  | 'home'
+  | 'plp'
+  | 'pdp'
+  | 'login'
+  | 'account'
+  | 'addresses'
+  | 'orders'
+  | 'order-detail'
+  | 'cart'
+  | 'checkout';
 
 export interface ParsedRoute {
   view: ViewType;
   productSlug: string | null;
+  orderNumber?: string | null;
   searchQuery: string;
   filters: IStorefrontProductQuery;
 }
@@ -113,6 +126,27 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
   }
   if (cleanPath === CHECKOUT_PREPARE_ROUTE_PATH) {
     return { view: 'checkout', productSlug: null, searchQuery: '', filters: {} };
+  }
+
+  const orderDetailMatch = cleanPath.match(/^\/account\/orders\/([^/]+)$/);
+  if (orderDetailMatch && orderDetailMatch[1]) {
+    return {
+      view: 'order-detail',
+      productSlug: null,
+      orderNumber: decodeURIComponent(orderDetailMatch[1]),
+      searchQuery: '',
+      filters: {},
+    };
+  }
+
+  if (cleanPath === ORDERS_ROUTE_PATH || cleanPath === '/orders') {
+    return {
+      view: 'orders',
+      productSlug: null,
+      orderNumber: null,
+      searchQuery: '',
+      filters: {},
+    };
   }
 
   if (cleanPath === ADDRESSES_ROUTE_PATH || cleanPath === '/addresses') {
@@ -235,6 +269,7 @@ export interface StorefrontContextValue {
   // View Navigation
   currentView: ViewType;
   selectedProductSlug: string | null;
+  selectedOrderNumber: string | null;
   plpFilters: IStorefrontProductQuery;
   searchQueryText: string;
   navigateToHome: () => void;
@@ -245,6 +280,8 @@ export interface StorefrontContextValue {
   navigateToLogin: (redirectPath?: string, options?: { replace?: boolean }) => void;
   navigateToAccount: () => void;
   navigateToAddresses: () => void;
+  navigateToOrders: () => void;
+  navigateToOrderDetail: (orderNumber: string) => void;
   navigateToCart: () => void;
   navigateToCheckout: () => void;
   navigateToUrl: (url: string, options?: { replace?: boolean }) => void;
@@ -271,6 +308,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return {
       view: 'home',
       productSlug: null,
+      orderNumber: null,
       searchQuery: '',
       filters: {},
     };
@@ -280,6 +318,9 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [currentView, setCurrentView] = useState<ViewType>(initialRoute.view);
   const [selectedProductSlug, setSelectedProductSlug] = useState<string | null>(
     initialRoute.productSlug,
+  );
+  const [selectedOrderNumber, setSelectedOrderNumber] = useState<string | null>(
+    initialRoute.orderNumber ?? null,
   );
   const [plpFilters, setPlpFilters] = useState<IStorefrontProductQuery>(initialRoute.filters);
   const [searchQueryText, setSearchQueryText] = useState<string>(initialRoute.searchQuery);
@@ -292,6 +333,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const route = parseLocationToRoute(window.location.pathname, window.location.search);
       setCurrentView(route.view);
       setSelectedProductSlug(route.productSlug);
+      setSelectedOrderNumber(route.orderNumber ?? null);
       setSearchQueryText(route.searchQuery);
       setPlpFilters({
         ...route.filters,
@@ -315,14 +357,17 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       cleanPath === LOGIN_ROUTE_PATH ||
       cleanPath === ACCOUNT_ROUTE_PATH ||
       cleanPath === ADDRESSES_ROUTE_PATH ||
+      cleanPath === ORDERS_ROUTE_PATH ||
       cleanPath === CART_ROUTE_PATH ||
       cleanPath === CHECKOUT_PREPARE_ROUTE_PATH ||
       cleanPath === '/addresses' ||
+      cleanPath === '/orders' ||
       cleanPath === '/profile' ||
       cleanPath === '/products' ||
       cleanPath === '/catalogue' ||
       cleanPath === '/catalog' ||
       cleanPath === '/search' ||
+      /^\/account\/orders\/[^/]+$/.test(cleanPath) ||
       /^(?:\/storefront)?\/products\/[^/]+$/.test(cleanPath) ||
       /^\/categor(?:ies|y)\/[^/]+$/.test(cleanPath);
 
@@ -449,14 +494,35 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const navigateToAddresses = useCallback(() => {
     setCurrentView('addresses');
     setSelectedProductSlug(null);
+    setSelectedOrderNumber(null);
     setSearchQueryText('');
     safeSyncHistory(ADDRESSES_ROUTE_PATH);
+    safeScrollToTop();
+  }, []);
+
+  const navigateToOrders = useCallback(() => {
+    setCurrentView('orders');
+    setSelectedProductSlug(null);
+    setSelectedOrderNumber(null);
+    setSearchQueryText('');
+    safeSyncHistory(ORDERS_ROUTE_PATH);
+    safeScrollToTop();
+  }, []);
+
+  const navigateToOrderDetail = useCallback((orderNumber: string) => {
+    const normalized = orderNumber.trim();
+    setCurrentView('order-detail');
+    setSelectedProductSlug(null);
+    setSelectedOrderNumber(normalized);
+    setSearchQueryText('');
+    safeSyncHistory(buildOrderDetailPath(normalized));
     safeScrollToTop();
   }, []);
 
   const navigateToCart = useCallback(() => {
     setCurrentView('cart');
     setSelectedProductSlug(null);
+    setSelectedOrderNumber(null);
     setSearchQueryText('');
     safeSyncHistory(CART_ROUTE_PATH);
     safeScrollToTop();
@@ -465,6 +531,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const navigateToCheckout = useCallback(() => {
     setCurrentView('checkout');
     setSelectedProductSlug(null);
+    setSelectedOrderNumber(null);
     setSearchQueryText('');
     safeSyncHistory(CHECKOUT_PREPARE_ROUTE_PATH);
     safeScrollToTop();
@@ -480,6 +547,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       setCurrentView(route.view);
       setSelectedProductSlug(route.productSlug);
+      setSelectedOrderNumber(route.orderNumber ?? null);
       setSearchQueryText(route.searchQuery);
       setPlpFilters({
         ...route.filters,
@@ -505,6 +573,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       apiClient,
       currentView,
       selectedProductSlug,
+      selectedOrderNumber,
       plpFilters,
       searchQueryText,
       navigateToHome,
@@ -515,6 +584,8 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       navigateToLogin,
       navigateToAccount,
       navigateToAddresses,
+      navigateToOrders,
+      navigateToOrderDetail,
       navigateToCart,
       navigateToCheckout,
       navigateToUrl,
@@ -532,6 +603,7 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       apiClient,
       currentView,
       selectedProductSlug,
+      selectedOrderNumber,
       plpFilters,
       searchQueryText,
       navigateToHome,
@@ -542,6 +614,8 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       navigateToLogin,
       navigateToAccount,
       navigateToAddresses,
+      navigateToOrders,
+      navigateToOrderDetail,
       navigateToCart,
       navigateToCheckout,
       navigateToUrl,

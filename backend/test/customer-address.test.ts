@@ -18,6 +18,9 @@ import { CustomerAddressModel } from '../src/models/customer-address.model.js';
 import { ServiceAreaModel, type IServiceAreaDocument } from '../src/models/service-area.model.js';
 import { UserModel, type IUserDocument } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
+import { PartnerModel } from '../src/models/partner.model.js';
+import { AdminSessionModel } from '../src/models/admin-session.model.js';
+import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { logger } from '../src/logger/logger.js';
 
@@ -74,8 +77,8 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
   }
 
   // Tracked In-Memory Document IDs for Current-Run Positive Ownership
-  const createdAddressIds: mongoose.Types.ObjectId[] = [];
   const createdUserIds: mongoose.Types.ObjectId[] = [];
+  const createdPartnerIds: mongoose.Types.ObjectId[] = [];
   const createdRoleIds: mongoose.Types.ObjectId[] = [];
   const createdServiceAreaIds: mongoose.Types.ObjectId[] = [];
 
@@ -95,27 +98,15 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
       return;
     }
 
-    CustomerAddressModel.schema.post('save', function (doc: any) {
-      if (doc && doc._id) createdAddressIds.push(doc._id);
-    });
-    UserModel.schema.post('save', function (doc: any) {
-      if (doc && doc._id) createdUserIds.push(doc._id);
-    });
-    RoleModel.schema.post('save', function (doc: any) {
-      if (doc && doc._id) createdRoleIds.push(doc._id);
-    });
-    ServiceAreaModel.schema.post('save', function (doc: any) {
-      if (doc && doc._id) createdServiceAreaIds.push(doc._id);
-    });
-
     await CustomerAddressModel.syncIndexes();
 
-    await RoleModel.create({
+    const adminRole = await RoleModel.create({
       code: `${testRolePrefix}ADMIN`,
       name: 'Address Test Admin',
       userType: UserType.STAFF,
       permissions: [PermissionCode.CATALOG_READ, PermissionCode.SETTINGS_WRITE],
     });
+    createdRoleIds.push(adminRole._id);
 
     activeServiceArea = await ServiceAreaModel.create({
       code: `${testSaPrefix}ACTIVE`,
@@ -136,6 +127,15 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
       pincodes: [inactivePincode],
       isActive: false,
     });
+    createdServiceAreaIds.push(activeServiceArea._id, inactiveServiceArea._id);
+
+    const partnerDoc = await PartnerModel.create({
+      businessName: 'Addr Test Active Partner',
+      phone: `${testPhonePrefix}90005`,
+      serviceAreaIds: [activeServiceArea._id],
+      status: 'ACTIVE',
+    });
+    createdPartnerIds.push(partnerDoc._id);
 
     customerA = await UserModel.create({
       phone: `${testPhonePrefix}00001`,
@@ -169,7 +169,7 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
       phone: `${testPhonePrefix}00005`,
       userType: UserType.PARTNER,
       status: UserStatus.ACTIVE,
-      partnerId: new mongoose.Types.ObjectId(),
+      partnerId: partnerDoc._id,
       roles: [],
     });
 
@@ -180,24 +180,37 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
       roles: [`${testRolePrefix}ADMIN`],
     });
 
+    createdUserIds.push(
+      customerA._id,
+      customerB._id,
+      suspendedCustomer._id,
+      pendingCustomer._id,
+      partnerUser._id,
+      staffUser._id,
+    );
+
     tokenA = tokenService.signAccessToken(customerA);
     tokenB = tokenService.signAccessToken(customerB);
     suspendedToken = tokenService.signAccessToken(suspendedCustomer);
     pendingToken = tokenService.signAccessToken(pendingCustomer);
     partnerToken = tokenService.signAccessToken(partnerUser);
-    staffToken = tokenService.signAccessToken(staffUser);
+    const staffTokens = await tokenService.generateTokenPair(staffUser);
+    staffToken = staffTokens.accessToken;
   });
 
   beforeEach(async () => {
     vi.restoreAllMocks();
     if (!isDbConnected) return;
 
-    if (createdAddressIds.length > 0) {
-      const aIds = [...createdAddressIds];
-      createdAddressIds.length = 0;
-      await CustomerAddressModel.deleteMany({
-        _id: { $in: aIds },
-      });
+    const addressIds = (
+      await CustomerAddressModel.find({
+        userId: { $in: [customerA._id, customerB._id, suspendedCustomer._id, pendingCustomer._id] },
+      })
+        .select('_id')
+        .lean()
+    ).map((d) => d._id);
+    if (addressIds.length > 0) {
+      await CustomerAddressModel.deleteMany({ _id: { $in: addressIds } });
     }
 
     // Ensure service area active flags are reset before each test
@@ -210,15 +223,37 @@ describe('Milestone 5B.1: Customer Delivery Site Address Book (Backend)', () => 
 
   afterAll(async () => {
     if (isDbConnected) {
-      if (createdAddressIds.length > 0) {
-        const aIds = [...createdAddressIds];
-        createdAddressIds.length = 0;
-        await CustomerAddressModel.deleteMany({ _id: { $in: aIds } });
+      const addressIds = (
+        await CustomerAddressModel.find({
+          userId: { $in: createdUserIds },
+        })
+          .select('_id')
+          .lean()
+      ).map((d) => d._id);
+      if (addressIds.length > 0) {
+        await CustomerAddressModel.deleteMany({ _id: { $in: addressIds } });
       }
       if (createdUserIds.length > 0) {
         const uIds = [...createdUserIds];
         createdUserIds.length = 0;
+        const adminSessionIds = (
+          await AdminSessionModel.find({ userId: { $in: uIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (adminSessionIds.length > 0) {
+          await AdminSessionModel.deleteMany({ _id: { $in: adminSessionIds } });
+        }
+        const refreshIds = (
+          await RefreshTokenModel.find({ userId: { $in: uIds } }).select('_id').lean()
+        ).map((d) => d._id);
+        if (refreshIds.length > 0) {
+          await RefreshTokenModel.deleteMany({ _id: { $in: refreshIds } });
+        }
         await UserModel.deleteMany({ _id: { $in: uIds } });
+      }
+      if (createdPartnerIds.length > 0) {
+        const pIds = [...createdPartnerIds];
+        createdPartnerIds.length = 0;
+        await PartnerModel.deleteMany({ _id: { $in: pIds } });
       }
       if (createdRoleIds.length > 0) {
         const rIds = [...createdRoleIds];

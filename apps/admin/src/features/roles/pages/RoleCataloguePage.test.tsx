@@ -84,6 +84,8 @@ describe('RoleCataloguePage', () => {
     expect(screen.getByText('Operational access for staff.')).toBeInTheDocument();
     expect(screen.getByText(PermissionCode.ORDER_READ)).toBeInTheDocument();
     expect(screen.getByText(PermissionCode.AUDIT_READ)).toBeInTheDocument();
+    expect(screen.getByText('Read-Only Access Governance')).toBeInTheDocument();
+    expect(screen.getByText('Read-Only')).toBeInTheDocument();
     expect(roleClient.list).toHaveBeenCalledTimes(1);
   });
 

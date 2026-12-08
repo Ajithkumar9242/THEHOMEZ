@@ -67,9 +67,13 @@ export class AuthController {
    * Internal database fields, password hashes, and OTP records are never exposed.
    */
   private formatAuthUser(user: IUserDocument, permissions: (PermissionCode | string)[]): IAuthUser {
+    const rawName = user.metadata?.name;
+    const name = typeof rawName === 'string' && rawName.trim().length > 0 ? rawName.trim() : undefined;
+
     return {
       id: user._id.toString(),
       phone: user.phone,
+      ...(name !== undefined ? { name } : {}),
       email: user.email,
       userType: user.userType,
       status: user.status,

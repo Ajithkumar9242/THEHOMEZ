@@ -21,6 +21,11 @@ import type {
   IValidateCartRequestDto,
 } from '@thehomez/shared-types';
 import { CartApiError, CartClient } from '../api/cart-client.js';
+import {
+  getOrCreateGuestCartToken,
+  getStoredGuestCartToken,
+  rotateGuestCartToken,
+} from '../api/guest-cart-session.js';
 import { useAuth } from './AuthContext.js';
 import { useOptionalStorefront } from './StorefrontContext.js';
 import { mapCartApiErrorMessage } from '../components/cart/cart-quantity.utils.js';
@@ -40,6 +45,9 @@ export interface CartContextValue {
   isAcknowledging: boolean;
   acknowledgingItemIds: Record<string, boolean>;
   isValidationStale: boolean;
+  isDrawerOpen: boolean;
+  openDrawer: () => void;
+  closeDrawer: () => void;
   loadCart: (options?: { syncPincodeIfSet?: string | null }) => Promise<ICartSummaryDto | null>;
   addItem: (dto: Omit<IAddCartItemRequestDto, 'expectedVersion'>) => Promise<ICartSummaryDto>;
   updateItemQuantity: (itemId: string, quantity: string) => Promise<ICartSummaryDto>;
@@ -74,11 +82,18 @@ export const CartProvider: React.FC<CartProviderProps> = ({
   const storefront = useOptionalStorefront();
   const storefrontPincode = storefront?.pincode;
 
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+  const statusRef = useRef<typeof status>(status);
+  statusRef.current = status;
+
   const client = useMemo(
     () =>
       injectedClient ??
       new CartClient({
         fetchWithAuth: authorizedFetch,
+        getGuestSessionToken: () => (isAuthenticatedRef.current ? null : getOrCreateGuestCartToken()),
+        onInvalidGuestToken: () => (isAuthenticatedRef.current ? null : rotateGuestCartToken()),
       }),
     [authorizedFetch, injectedClient],
   );
@@ -97,6 +112,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
   const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
   const [acknowledgingItemIds, setAcknowledgingItemIds] = useState<Record<string, boolean>>({});
   const [isValidationStale, setIsValidationStale] = useState<boolean>(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
 
   // Refs for synchronous duplicate-submit guards before React re-renders
   const cartRef = useRef<ICartSummaryDto | null>(null);
@@ -104,6 +120,9 @@ export const CartProvider: React.FC<CartProviderProps> = ({
   const validationResultRef = useRef<ICartValidationResultDto | null>(null);
   validationResultRef.current = validationResult;
   const prevPincodeRef = useRef<string | null | undefined>(storefrontPincode);
+  const prevAuthStatusRef = useRef<typeof status>(status);
+  const isDrawerOpenRef = useRef<boolean>(isDrawerOpen);
+  isDrawerOpenRef.current = isDrawerOpen;
   const inFlightAddKeysRef = useRef<Set<string>>(new Set());
   const inFlightItemIdsRef = useRef<Set<string>>(new Set());
   const inFlightCartWideRef = useRef<boolean>(false);
@@ -111,6 +130,30 @@ export const CartProvider: React.FC<CartProviderProps> = ({
   const inFlightAckAllRef = useRef<boolean>(false);
   const inFlightAckItemIdsRef = useRef<Set<string>>(new Set());
   const loadRequestIdRef = useRef<number>(0);
+
+  const resetCartState = useCallback(() => {
+    loadRequestIdRef.current += 1;
+    setCart(null);
+    setHasLoaded(false);
+    setIsLoading(false);
+    setError(null);
+    setNotice(null);
+    setIsMutatingCart(false);
+    setIsAddingKey(null);
+    setPendingItemIds({});
+    setValidationResult(null);
+    setValidationError(null);
+    setIsValidating(false);
+    setIsAcknowledging(false);
+    setAcknowledgingItemIds({});
+    setIsValidationStale(false);
+    inFlightAddKeysRef.current.clear();
+    inFlightItemIdsRef.current.clear();
+    inFlightCartWideRef.current = false;
+    inFlightValidateRef.current = false;
+    inFlightAckAllRef.current = false;
+    inFlightAckItemIdsRef.current.clear();
+  }, []);
 
   const invalidateValidation = useCallback(() => {
     const hadValidation = validationResultRef.current !== null;
@@ -143,33 +186,6 @@ export const CartProvider: React.FC<CartProviderProps> = ({
     return () => window.clearTimeout(timer);
   }, [validationResult]);
 
-  // Immediately clear cart state when user logs out or session expires
-  useEffect(() => {
-    if (status === 'unauthenticated') {
-      loadRequestIdRef.current += 1;
-      setCart(null);
-      setHasLoaded(false);
-      setIsLoading(false);
-      setError(null);
-      setNotice(null);
-      setIsMutatingCart(false);
-      setIsAddingKey(null);
-      setPendingItemIds({});
-      setValidationResult(null);
-      setValidationError(null);
-      setIsValidating(false);
-      setIsAcknowledging(false);
-      setAcknowledgingItemIds({});
-      setIsValidationStale(false);
-      inFlightAddKeysRef.current.clear();
-      inFlightItemIdsRef.current.clear();
-      inFlightCartWideRef.current = false;
-      inFlightValidateRef.current = false;
-      inFlightAckAllRef.current = false;
-      inFlightAckItemIdsRef.current.clear();
-    }
-  }, [status]);
-
   const recoverVersionConflict = useCallback(async () => {
     try {
       const fresh = await client.getCart();
@@ -183,7 +199,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
 
   const loadCart = useCallback(
     async (options?: { syncPincodeIfSet?: string | null }): Promise<ICartSummaryDto | null> => {
-      if (!isAuthenticated) {
+      if (statusRef.current === 'initializing') {
         return null;
       }
 
@@ -219,19 +235,48 @@ export const CartProvider: React.FC<CartProviderProps> = ({
         return null;
       }
     },
-    [client, isAuthenticated],
+    [client],
   );
+
+  const openDrawer = useCallback(() => {
+    setIsDrawerOpen(true);
+    if (statusRef.current !== 'initializing' && !cartRef.current) {
+      void loadCart({ syncPincodeIfSet: storefrontPincode });
+    }
+  }, [loadCart, storefrontPincode]);
+
+  const closeDrawer = useCallback(() => {
+    setIsDrawerOpen(false);
+  }, []);
+
+  // Coordinate cart isolation across auth state transitions and hydrate existing guest carts on load
+  useEffect(() => {
+    const prevStatus = prevAuthStatusRef.current;
+    prevAuthStatusRef.current = status;
+
+    if (status === 'initializing') {
+      return;
+    }
+
+    if (status === 'unauthenticated') {
+      if (prevStatus === 'authenticated') {
+        resetCartState();
+      } else if (getStoredGuestCartToken() && !cartRef.current) {
+        void loadCart();
+      }
+      return;
+    }
+
+    if (status === 'authenticated' && prevStatus !== 'authenticated' && cartRef.current?.ownerType === 'GUEST') {
+      resetCartState();
+      if (isDrawerOpenRef.current || storefront?.currentView === 'cart') {
+        void loadCart({ syncPincodeIfSet: storefrontPincode });
+      }
+    }
+  }, [status, resetCartState, loadCart, storefront?.currentView, storefrontPincode]);
 
   const addItem = useCallback(
     async (dto: Omit<IAddCartItemRequestDto, 'expectedVersion'>): Promise<ICartSummaryDto> => {
-      if (!isAuthenticated) {
-        throw new CartApiError(
-          'Please sign in with OTP to add materials to your cart.',
-          'AUTHENTICATION_REQUIRED',
-          401,
-        );
-      }
-
       const key = buildCartAddKey(dto.productId, dto.variantId);
       if (inFlightAddKeysRef.current.has(key) || inFlightCartWideRef.current) {
         throw new CartApiError(
@@ -268,7 +313,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
         setIsAddingKey((prev) => (prev === key ? null : prev));
       }
     },
-    [client, isAuthenticated, isValidationStale, markValidationStale, recoverVersionConflict],
+    [client, markValidationStale, recoverVersionConflict],
   );
 
   const updateItemQuantity = useCallback(
@@ -395,7 +440,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
 
   const syncLocation = useCallback(
     async (pincode: string | null): Promise<ICartSummaryDto | null> => {
-      if (!isAuthenticated || !cartRef.current) {
+      if (!cartRef.current) {
         return null;
       }
       if (cartRef.current.pincode === pincode) {
@@ -429,20 +474,13 @@ export const CartProvider: React.FC<CartProviderProps> = ({
         setIsMutatingCart(false);
       }
     },
-    [client, isAuthenticated, markValidationStale, recoverVersionConflict],
+    [client, markValidationStale, recoverVersionConflict],
   );
 
   const validateCart = useCallback(
     async (
       options: Omit<IValidateCartRequestDto, 'expectedVersion'> = {},
     ): Promise<ICartValidationResultDto> => {
-      if (!isAuthenticated) {
-        throw new CartApiError(
-          'Please sign in with OTP to validate your cart.',
-          'AUTHENTICATION_REQUIRED',
-          401,
-        );
-      }
       if (inFlightValidateRef.current || inFlightCartWideRef.current) {
         throw new CartApiError(
           'Cart validation is already in progress.',
@@ -494,13 +532,6 @@ export const CartProvider: React.FC<CartProviderProps> = ({
 
   const acknowledgePrices = useCallback(
     async (itemIds?: string[]): Promise<ICartSummaryDto> => {
-      if (!isAuthenticated) {
-        throw new CartApiError(
-          'Please sign in with OTP to acknowledge price updates.',
-          'AUTHENTICATION_REQUIRED',
-          401,
-        );
-      }
       const targetIds = itemIds && itemIds.length > 0 ? itemIds : undefined;
       if (
         inFlightAckAllRef.current ||
@@ -602,7 +633,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
         }
       }
     },
-    [client, isAuthenticated, isValidationStale, markValidationStale, recoverVersionConflict],
+    [client, isValidationStale, markValidationStale, recoverVersionConflict],
   );
 
   const clearError = useCallback(() => setError(null), []);
@@ -616,13 +647,12 @@ export const CartProvider: React.FC<CartProviderProps> = ({
 
     if (
       storefront &&
-      isAuthenticated &&
       cartRef.current !== null &&
       cartRef.current.pincode !== (storefrontPincode ?? null)
     ) {
       void syncLocation(storefrontPincode ?? null);
     }
-  }, [storefront, storefrontPincode, isAuthenticated, syncLocation]);
+  }, [storefront, storefrontPincode, syncLocation]);
 
   const value: CartContextValue = useMemo(
     () => ({
@@ -640,6 +670,9 @@ export const CartProvider: React.FC<CartProviderProps> = ({
       isAcknowledging,
       acknowledgingItemIds,
       isValidationStale,
+      isDrawerOpen,
+      openDrawer,
+      closeDrawer,
       loadCart,
       addItem,
       updateItemQuantity,
@@ -667,6 +700,9 @@ export const CartProvider: React.FC<CartProviderProps> = ({
       isAcknowledging,
       acknowledgingItemIds,
       isValidationStale,
+      isDrawerOpen,
+      openDrawer,
+      closeDrawer,
       loadCart,
       addItem,
       updateItemQuantity,

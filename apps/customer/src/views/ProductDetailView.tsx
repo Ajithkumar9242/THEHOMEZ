@@ -13,7 +13,6 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { useStorefront } from '../context/StorefrontContext.js';
-import { useOptionalAuthContext } from '../components/auth/AuthUiContext.js';
 import { buildCartAddKey, useOptionalCart } from '../context/CartContext.js';
 import {
   mapCartApiErrorMessage,
@@ -43,7 +42,6 @@ export const ProductDetailView: React.FC = () => {
     navigateToCart,
     openLocationModal,
   } = useStorefront();
-  const auth = useOptionalAuthContext();
   const cartCtx = useOptionalCart();
 
   const [detail, setDetail] = useState<IStorefrontProductDetailResponse | null>(null);
@@ -184,16 +182,6 @@ export const ProductDetailView: React.FC = () => {
         type: 'error',
         message: qtyValidation.message || 'Please enter a valid quantity.',
       });
-      return;
-    }
-
-    if (!auth?.isAuthenticated) {
-      setCartFeedback({
-        type: 'info',
-        message: 'Sign in with OTP to add materials to your cart.',
-      });
-      auth?.clearError();
-      auth?.openAuthModal();
       return;
     }
 

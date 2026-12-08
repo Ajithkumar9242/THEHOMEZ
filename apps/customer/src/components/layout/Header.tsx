@@ -26,13 +26,14 @@ export const Header: React.FC = () => {
     navigateToPlp,
     navigateToAccount,
     navigateToAddresses,
+    navigateToOrders,
     navigateToCart,
     currentView,
   } = useStorefront();
 
   const auth = useOptionalAuthContext();
   const cartCtx = useOptionalCart();
-  const cartItemCount = auth?.isAuthenticated && cartCtx?.cart ? cartCtx.cart.totalItemCount : null;
+  const cartItemCount = cartCtx?.cart ? cartCtx.cart.totalItemCount : null;
 
   const [searchInput, setSearchInput] = useState('');
 
@@ -167,7 +168,13 @@ export const Header: React.FC = () => {
           <button
             type="button"
             className="thz-cart-header-btn"
-            onClick={navigateToCart}
+            onClick={() => {
+              if (cartCtx?.openDrawer) {
+                cartCtx.openDrawer();
+              } else {
+                navigateToCart();
+              }
+            }}
             aria-label={
               cartItemCount !== null
                 ? `Shopping Cart (${cartItemCount} ${cartItemCount === 1 ? 'item' : 'items'})`
@@ -204,6 +211,14 @@ export const Header: React.FC = () => {
                   <circle cx="12" cy="7" r="4" />
                 </svg>
                 <span>{formattedUserPhone}</span>
+              </button>
+              <button
+                type="button"
+                className="thz-account-pill"
+                onClick={navigateToOrders}
+                aria-label="Order History"
+              >
+                <span>Orders</span>
               </button>
               <button
                 type="button"

@@ -17,18 +17,25 @@ input {
 }
 .admin-frame {
   min-height: 100vh;
+  min-width: 0;
 }
 .admin-sider {
-  position: relative;
-  min-height: 100vh;
+  position: sticky !important;
+  top: 0;
+  height: 100vh;
+  align-self: flex-start;
+  flex-shrink: 0;
   background: #0f172a !important;
 }
 .admin-sider .ant-layout-sider-children {
+  height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 .admin-sider-menu-wrapper {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding-bottom: 12px;
@@ -131,6 +138,9 @@ input {
   line-height: 1.5;
 }
 .admin-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   height: 64px;
   padding: 0 24px;
   display: flex;
@@ -160,6 +170,8 @@ input {
   white-space: nowrap;
 }
 .admin-content {
+  min-width: 0;
+  flex: 1;
   padding: 20px 28px 16px;
   display: flex;
   flex-direction: column;
@@ -596,9 +608,9 @@ input {
     margin: 22px auto;
   }
   .admin-sider {
-    position: fixed !important;
-    z-index: 30;
-    inset-block: 0;
+    position: relative !important;
+    height: 100%;
+    top: auto;
   }
   .admin-sider.ant-layout-sider-collapsed {
     display: none;

@@ -34,6 +34,7 @@ export interface CartValidationPanelProps {
   isValidationStale: boolean;
   hasCurrentValidationSnapshot: boolean;
   isCartBusy: boolean;
+  isAuthenticated?: boolean;
   savedAddresses: ICustomerAddressDto[] | null;
   isLoadingAddresses: boolean;
   addressLoadError: string | null;
@@ -74,6 +75,7 @@ export const CartValidationPanel: React.FC<CartValidationPanelProps> = ({
   isValidationStale,
   hasCurrentValidationSnapshot,
   isCartBusy,
+  isAuthenticated = true,
   savedAddresses,
   isLoadingAddresses,
   addressLoadError,
@@ -98,11 +100,11 @@ export const CartValidationPanel: React.FC<CartValidationPanelProps> = ({
       setTargetMode(nextMode);
       setInputError(null);
       onInvalidateValidation();
-      if (nextMode === 'saved_address' && savedAddresses === null && !isLoadingAddresses) {
+      if (isAuthenticated && nextMode === 'saved_address' && savedAddresses === null && !isLoadingAddresses) {
         void onLoadSavedAddresses();
       }
     },
-    [isLoadingAddresses, onInvalidateValidation, onLoadSavedAddresses, savedAddresses],
+    [isAuthenticated, isLoadingAddresses, onInvalidateValidation, onLoadSavedAddresses, savedAddresses],
   );
 
   // Pick a sensible default saved address once loaded if none is selected yet
@@ -246,7 +248,18 @@ export const CartValidationPanel: React.FC<CartValidationPanelProps> = ({
 
         {targetMode === 'saved_address' ? (
           <div className="thz-validation-target-box">
-            {isLoadingAddresses ? (
+            {!isAuthenticated ? (
+              <div className="thz-validation-helper-row">
+                <span>Sign in with OTP to validate against your saved delivery site addresses.</span>
+                <button
+                  type="button"
+                  className="thz-link-button"
+                  onClick={onOpenAddresses}
+                >
+                  Sign In
+                </button>
+              </div>
+            ) : isLoadingAddresses ? (
               <p className="thz-validation-helper" role="status">
                 Loading your saved delivery addresses…
               </p>

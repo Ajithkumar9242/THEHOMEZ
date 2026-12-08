@@ -20,6 +20,8 @@ import {
 } from './routes/partner-availability.routes.js';
 import { storefrontRouter } from './routes/storefront.routes.js';
 import { createCustomerAddressRouter } from './routes/customer-address.routes.js';
+import { createCustomerProfileRouter } from './routes/customer-profile.routes.js';
+import { createCustomerOrderRouter } from './routes/customer-order.routes.js';
 import { createCartRouter } from './routes/cart.routes.js';
 import { createCheckoutRouter } from './routes/checkout.routes.js';
 import { createAdminCustomerRouter } from './routes/admin-customer.routes.js';
@@ -121,8 +123,10 @@ export function createApp(): Application {
   // Consumer Storefront Discovery & Browsing
   app.use(`${config.apiPrefix}/storefront`, storefrontRouter);
 
-  // Customer Delivery Site Address Book
+  // Customer Delivery Site Address Book, Profile & Order History
   app.use(`${config.apiPrefix}/customer/addresses`, createCustomerAddressRouter());
+  app.use(`${config.apiPrefix}/customer/profile`, createCustomerProfileRouter());
+  app.use(`${config.apiPrefix}/customer/orders`, createCustomerOrderRouter());
 
   // Customer Shopping Cart (Milestone 5B.2)
   app.use(`${config.apiPrefix}/cart`, createCartRouter());

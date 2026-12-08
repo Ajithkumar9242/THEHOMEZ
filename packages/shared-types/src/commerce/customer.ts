@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { UserStatus } from '../auth/user-status.js';
 import type { ICustomerAddressDto } from './address.js';
 
@@ -83,3 +84,70 @@ export interface IAdminCustomerQueryDto {
   sortBy?: 'createdAt' | 'lastLoginAt' | 'phone';
   sortOrder?: 'asc' | 'desc';
 }
+
+export const CUSTOMER_PROFILE_ERROR_CODES = {
+  CUSTOMER_IDENTITY_REQUIRED: 'CUSTOMER_IDENTITY_REQUIRED',
+  USER_NOT_FOUND: 'USER_NOT_FOUND',
+  EMAIL_ALREADY_IN_USE: 'EMAIL_ALREADY_IN_USE',
+  VALIDATION_ERROR: 'VALIDATION_ERROR',
+} as const;
+
+/**
+ * Customer-facing profile DTO returned by GET / PATCH /api/v1/customer/profile.
+ * Strictly excludes internal database IDs, roles, permissions, tokens, and security fields.
+ */
+export interface ICustomerProfileDto {
+  name: string | null;
+  phone: string;
+  email: string | null;
+  status: UserStatus;
+  customerSegment: 'B2B' | 'B2C';
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IUpdateCustomerProfileDto {
+  name?: string | null;
+  email?: string | null;
+}
+
+const EMAIL_FORMAT_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+export const updateCustomerProfileSchema = z
+  .object({
+    name: z
+      .union([z.string(), z.null()])
+      .optional()
+      .transform((val) => {
+        if (val === undefined || val === null) return val;
+        const trimmed = val.trim();
+        return trimmed.length === 0 ? null : trimmed;
+      })
+      .refine(
+        (val) => val === undefined || val === null || (val.length >= 2 && val.length <= 80),
+        'Name must be between 2 and 80 characters',
+      ),
+    email: z
+      .union([z.string(), z.null()])
+      .optional()
+      .transform((val) => {
+        if (val === undefined || val === null) return val;
+        const trimmed = val.trim().toLowerCase();
+        return trimmed.length === 0 ? null : trimmed;
+      })
+      .refine(
+        (val) =>
+          val === undefined ||
+          val === null ||
+          (val.length <= 254 && EMAIL_FORMAT_REGEX.test(val)),
+        'Please enter a valid email address',
+      ),
+  })
+  .strict()
+  .refine(
+    (data) => data.name !== undefined || data.email !== undefined,
+    'At least one profile field (name or email) must be provided',
+  );
+
+export type UpdateCustomerProfileInput = z.infer<typeof updateCustomerProfileSchema>;

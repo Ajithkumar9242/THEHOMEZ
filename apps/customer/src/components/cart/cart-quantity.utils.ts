@@ -194,6 +194,9 @@ export function mapCartApiErrorMessage(err: unknown): string {
         return 'One or more items in your cart are no longer present. Please refresh and review your cart.';
       case 'CUSTOMER_IDENTITY_REQUIRED':
         return 'Please sign in with your customer account to validate with a saved delivery address.';
+      case 'CART_TOKEN_REQUIRED':
+      case 'INVALID_CART_TOKEN':
+        return 'Your guest cart session expired or was invalid. A fresh cart session has been started—please retry.';
       case 'HTTP_429':
       case 'RATE_LIMIT_EXCEEDED':
         return 'Too many cart requests in a short time. Please wait a moment and try again.';
