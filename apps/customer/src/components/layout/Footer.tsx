@@ -4,6 +4,7 @@
  */
 
 import React from 'react';
+import { FiHome } from 'react-icons/fi';
 import { useStorefront } from '../../context/StorefrontContext.js';
 
 export const Footer: React.FC = () => {
@@ -15,20 +16,7 @@ export const Footer: React.FC = () => {
         {/* Brand & Hub Info */}
         <div className="thz-footer-col">
           <div className="thz-footer-brand-title">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              <polyline points="9 22 9 12 15 12 15 22" />
-            </svg>
+            <FiHome size={20} aria-hidden="true" />
             <span>TheHomez</span>
           </div>
           <p className="thz-footer-brand-desc">

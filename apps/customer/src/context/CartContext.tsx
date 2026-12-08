@@ -22,6 +22,7 @@ import type {
 } from '@thehomez/shared-types';
 import { CartApiError, CartClient } from '../api/cart-client.js';
 import {
+  clearStoredGuestCartToken,
   getOrCreateGuestCartToken,
   getStoredGuestCartToken,
   rotateGuestCartToken,
@@ -46,8 +47,10 @@ export interface CartContextValue {
   acknowledgingItemIds: Record<string, boolean>;
   isValidationStale: boolean;
   isDrawerOpen: boolean;
+  pendingMigrationToken: string | null;
   openDrawer: () => void;
   closeDrawer: () => void;
+  retryGuestCartMigration: () => Promise<ICartSummaryDto | null>;
   loadCart: (options?: { syncPincodeIfSet?: string | null }) => Promise<ICartSummaryDto | null>;
   addItem: (dto: Omit<IAddCartItemRequestDto, 'expectedVersion'>) => Promise<ICartSummaryDto>;
   updateItemQuantity: (itemId: string, quantity: string) => Promise<ICartSummaryDto>;
@@ -113,6 +116,7 @@ export const CartProvider: React.FC<CartProviderProps> = ({
   const [acknowledgingItemIds, setAcknowledgingItemIds] = useState<Record<string, boolean>>({});
   const [isValidationStale, setIsValidationStale] = useState<boolean>(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  const [pendingMigrationToken, setPendingMigrationToken] = useState<string | null>(null);
 
   // Refs for synchronous duplicate-submit guards before React re-renders
   const cartRef = useRef<ICartSummaryDto | null>(null);
@@ -240,16 +244,77 @@ export const CartProvider: React.FC<CartProviderProps> = ({
 
   const openDrawer = useCallback(() => {
     setIsDrawerOpen(true);
-    if (statusRef.current !== 'initializing' && !cartRef.current) {
+    if (
+      statusRef.current !== 'initializing' &&
+      !cartRef.current &&
+      !pendingMigrationToken &&
+      !inFlightMigrationRef.current
+    ) {
       void loadCart({ syncPincodeIfSet: storefrontPincode });
     }
-  }, [loadCart, storefrontPincode]);
+  }, [loadCart, pendingMigrationToken, storefrontPincode]);
 
   const closeDrawer = useCallback(() => {
     setIsDrawerOpen(false);
   }, []);
 
-  // Coordinate cart isolation across auth state transitions and hydrate existing guest carts on load
+  const inFlightMigrationRef = useRef<boolean>(false);
+
+  const migrateGuestCartWithToken = useCallback(
+    async (guestToken: string): Promise<ICartSummaryDto | null> => {
+      if (inFlightMigrationRef.current || statusRef.current !== 'authenticated') {
+        return null;
+      }
+      inFlightMigrationRef.current = true;
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const res = await client.migrateGuestCart(guestToken);
+        clearStoredGuestCartToken();
+        setPendingMigrationToken(null);
+        setCart(res.cart);
+        setHasLoaded(true);
+        setIsLoading(false);
+        markValidationStale();
+
+        if (res.migrated) {
+          const noticeMessages =
+            res.notices && res.notices.length > 0
+              ? ` ${res.notices.map((n) => n.message).join(' ')}`
+              : '';
+          setNotice(
+            `Your guest cart items have been merged into your account cart.${noticeMessages}`,
+          );
+        } else if (res.notices && res.notices.length > 0) {
+          setNotice(res.notices.map((n) => n.message).join(' '));
+        }
+
+        return res.cart;
+      } catch (err: unknown) {
+        // Preserve guest cart token in localStorage so the user can safely retry
+        setPendingMigrationToken(guestToken);
+        setError(
+          `Unable to merge your guest cart items: ${mapCartApiErrorMessage(err)} Your guest cart is preserved—you can retry below.`,
+        );
+        setIsLoading(false);
+        return null;
+      } finally {
+        inFlightMigrationRef.current = false;
+      }
+    },
+    [client, markValidationStale],
+  );
+
+  const retryGuestCartMigration = useCallback(async (): Promise<ICartSummaryDto | null> => {
+    const token = pendingMigrationToken ?? getStoredGuestCartToken();
+    if (!token || statusRef.current !== 'authenticated') {
+      return null;
+    }
+    return migrateGuestCartWithToken(token);
+  }, [migrateGuestCartWithToken, pendingMigrationToken]);
+
+  // Coordinate guest cart hydration & automatic migration on authentication
   useEffect(() => {
     const prevStatus = prevAuthStatusRef.current;
     prevAuthStatusRef.current = status;
@@ -261,19 +326,42 @@ export const CartProvider: React.FC<CartProviderProps> = ({
     if (status === 'unauthenticated') {
       if (prevStatus === 'authenticated') {
         resetCartState();
+        setPendingMigrationToken(null);
       } else if (getStoredGuestCartToken() && !cartRef.current) {
         void loadCart();
       }
       return;
     }
 
-    if (status === 'authenticated' && prevStatus !== 'authenticated' && cartRef.current?.ownerType === 'GUEST') {
-      resetCartState();
-      if (isDrawerOpenRef.current || storefront?.currentView === 'cart') {
-        void loadCart({ syncPincodeIfSet: storefrontPincode });
+    if (status === 'authenticated') {
+      const storedGuestToken = getStoredGuestCartToken();
+      if (storedGuestToken) {
+        const hadGuestItems =
+          cartRef.current?.ownerType === 'GUEST' && cartRef.current.totalItemCount > 0;
+        if (prevStatus !== 'authenticated' && cartRef.current?.ownerType === 'GUEST') {
+          resetCartState();
+        }
+        if (hadGuestItems || prevStatus !== 'authenticated') {
+          void migrateGuestCartWithToken(storedGuestToken);
+          return;
+        }
+      }
+
+      if (prevStatus !== 'authenticated' && cartRef.current?.ownerType === 'GUEST') {
+        resetCartState();
+        if (isDrawerOpenRef.current || storefront?.currentView === 'cart') {
+          void loadCart({ syncPincodeIfSet: storefrontPincode });
+        }
       }
     }
-  }, [status, resetCartState, loadCart, storefront?.currentView, storefrontPincode]);
+  }, [
+    status,
+    resetCartState,
+    loadCart,
+    migrateGuestCartWithToken,
+    storefront?.currentView,
+    storefrontPincode,
+  ]);
 
   const addItem = useCallback(
     async (dto: Omit<IAddCartItemRequestDto, 'expectedVersion'>): Promise<ICartSummaryDto> => {
@@ -671,8 +759,10 @@ export const CartProvider: React.FC<CartProviderProps> = ({
       acknowledgingItemIds,
       isValidationStale,
       isDrawerOpen,
+      pendingMigrationToken,
       openDrawer,
       closeDrawer,
+      retryGuestCartMigration,
       loadCart,
       addItem,
       updateItemQuantity,
@@ -701,8 +791,10 @@ export const CartProvider: React.FC<CartProviderProps> = ({
       acknowledgingItemIds,
       isValidationStale,
       isDrawerOpen,
+      pendingMigrationToken,
       openDrawer,
       closeDrawer,
+      retryGuestCartMigration,
       loadCart,
       addItem,
       updateItemQuantity,

@@ -12,6 +12,7 @@
  */
 
 import React, { useEffect, useState, useMemo } from 'react';
+import { FiAlertTriangle } from 'react-icons/fi';
 import { useStorefront } from '../context/StorefrontContext.js';
 import { buildCartAddKey, useOptionalCart } from '../context/CartContext.js';
 import {
@@ -47,6 +48,7 @@ export const ProductDetailView: React.FC = () => {
   const [detail, setDetail] = useState<IStorefrontProductDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
 
   // Neutral Initial State (Decision #53 / AC-DISCOV-19): null variant preselected!
   const [selectedVariant, setSelectedVariant] = useState<IStorefrontVariantDetail | null>(null);
@@ -68,7 +70,8 @@ export const ProductDetailView: React.FC = () => {
       try {
         setLoading(true);
         setError(null);
-        setSelectedVariant(null); // Reset to neutral state whenever slug changes
+        setSelectedVariant(null);
+        setActiveImageIndex(0);
 
         const response = await apiClient.getProductBySlug(
           selectedProductSlug,
@@ -77,7 +80,6 @@ export const ProductDetailView: React.FC = () => {
 
         if (isMounted) {
           setDetail(response);
-          // If standalone product, initialize quantity with MOQ
           if (!response.product.hasVariants && response.product.unit) {
             setQuantity(response.product.unit.minOrderQuantity);
           }
@@ -159,6 +161,8 @@ export const ProductDetailView: React.FC = () => {
   const { product, variants } = detail;
   const isMultiVariant = product.hasVariants;
   const isUnserviceable = isServiceable === false;
+  const galleryImages = product.images ?? [];
+  const activeGallerySrc = galleryImages[activeImageIndex] ?? galleryImages[0] ?? null;
 
   const isVariantPending = isMultiVariant && !selectedVariant;
   const isOutOfStock = Boolean(
@@ -230,7 +234,7 @@ export const ProductDetailView: React.FC = () => {
       {/* Unserviceable Area Warning (Decision #50 / AC-DISCOV-25) */}
       {isUnserviceable && pincode && (
         <div className="thz-notice-banner warning" role="status">
-          <span style={{ fontSize: '1.25rem' }}>⚠️</span>
+          <FiAlertTriangle size={20} aria-hidden="true" style={{ flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <strong>Delivery Not Available in Postal Code {pincode}</strong>
             <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>
@@ -254,9 +258,9 @@ export const ProductDetailView: React.FC = () => {
         {/* Left Column: Gallery & Placeholders */}
         <div className="thz-pdp-gallery">
           <div className="thz-pdp-main-image">
-            {product.images && product.images.length > 0 ? (
+            {activeGallerySrc ? (
               <img
-                src={product.images[0]}
+                src={activeGallerySrc}
                 alt={product.title}
                 style={{ width: '100%', height: '100%', objectFit: 'contain' }}
               />
@@ -271,6 +275,23 @@ export const ProductDetailView: React.FC = () => {
               </div>
             )}
           </div>
+
+          {galleryImages.length > 1 ? (
+            <div className="thz-pdp-thumbs" role="group" aria-label="Product image gallery thumbnails">
+              {galleryImages.map((imgUrl, idx) => (
+                <button
+                  key={`${imgUrl}-${idx}`}
+                  type="button"
+                  className={`thz-pdp-thumb-btn${idx === activeImageIndex ? ' active' : ''}`}
+                  onClick={() => setActiveImageIndex(idx)}
+                  aria-label={`View image ${idx + 1} of ${galleryImages.length}`}
+                  aria-pressed={idx === activeImageIndex}
+                >
+                  <img src={imgUrl} alt="" />
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {/* Technical Specifications Table */}
           {product.specifications && Object.keys(product.specifications).length > 0 && (

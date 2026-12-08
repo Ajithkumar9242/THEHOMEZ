@@ -9,8 +9,11 @@
  */
 
 import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+import { FiAlertTriangle, FiCheckCircle, FiNavigation, FiX } from 'react-icons/fi';
 import { useStorefront, type ServiceAreaSummary } from '../../context/StorefrontContext.js';
 import { PINCODE_REGEX } from '@thehomez/shared-types';
+import { detectCurrentPincode } from '../../api/location-detection.js';
 
 export const LocationModal: React.FC = () => {
   const {
@@ -25,6 +28,7 @@ export const LocationModal: React.FC = () => {
   const [pinInput, setPinInput] = useState(currentPincode || '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [detectingLocation, setDetectingLocation] = useState(false);
   const [checkResult, setCheckResult] = useState<{
     checked: boolean;
     serviceable: boolean;
@@ -36,11 +40,8 @@ export const LocationModal: React.FC = () => {
     return null;
   }
 
-  const handleCheck = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const trimmed = pinInput.trim();
-
-    if (!PINCODE_REGEX.test(trimmed)) {
+  const runPincodeCheck = async (targetPin: string) => {
+    if (!PINCODE_REGEX.test(targetPin)) {
       setErrorMsg('Please enter a valid 6-digit Indian postal PIN code (e.g. 560037)');
       setCheckResult(null);
       return;
@@ -50,7 +51,7 @@ export const LocationModal: React.FC = () => {
     setLoading(true);
 
     try {
-      const response = await apiClient.checkPincode(trimmed);
+      const response = await apiClient.checkPincode(targetPin);
       setCheckResult({
         checked: true,
         serviceable: response.serviceable,
@@ -64,6 +65,29 @@ export const LocationModal: React.FC = () => {
       setCheckResult(null);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCheck = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await runPincodeCheck(pinInput.trim());
+  };
+
+  const handleDetectLocation = async () => {
+    setErrorMsg(null);
+    setDetectingLocation(true);
+    try {
+      const detectedPin = await detectCurrentPincode();
+      setPinInput(detectedPin);
+      await runPincodeCheck(detectedPin);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to detect your current location. Please enter PIN manually.',
+      );
+    } finally {
+      setDetectingLocation(false);
     }
   };
 
@@ -89,13 +113,24 @@ export const LocationModal: React.FC = () => {
   };
 
   return (
-    <div
+    <motion.div
       className="thz-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="location-modal-title"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.16 }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeLocationModal();
+      }}
     >
-      <div className="thz-modal-box">
+      <motion.div
+        className="thz-modal-box"
+        initial={{ opacity: 0, y: 12, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      >
         <div className="thz-modal-header">
           <h2 id="location-modal-title" className="thz-modal-title">
             Select Delivery Location
@@ -106,14 +141,25 @@ export const LocationModal: React.FC = () => {
             onClick={closeLocationModal}
             aria-label="Close location selector"
           >
-            ×
+            <FiX size={20} aria-hidden="true" />
           </button>
         </div>
 
-        <p style={{ fontSize: '0.9rem', color: 'var(--thz-text-secondary)', marginBottom: '16px' }}>
-          Enter your site PIN code to view accurate local inventory, lead times, and regional
-          pricing.
+        <p style={{ fontSize: '0.9rem', color: 'var(--thz-text-secondary)', marginBottom: '12px' }}>
+          Enter your site PIN code or detect your current location to view local inventory, lead
+          times, and regional pricing.
         </p>
+
+        <button
+          type="button"
+          className="thz-btn-secondary"
+          style={{ width: '100%', marginBottom: '14px', gap: '8px' }}
+          onClick={() => void handleDetectLocation()}
+          disabled={detectingLocation || loading}
+        >
+          <FiNavigation size={15} aria-hidden="true" />
+          <span>{detectingLocation ? 'Detecting your PIN…' : 'Use My Current Location'}</span>
+        </button>
 
         {/* PIN Entry Form */}
         <form onSubmit={handleCheck} style={{ marginBottom: '16px' }}>
@@ -127,6 +173,7 @@ export const LocationModal: React.FC = () => {
                 textAlign: 'center',
                 fontSize: '1.1rem',
                 letterSpacing: '0.1em',
+                paddingLeft: '12px',
               }}
               placeholder="e.g. 560037"
               value={pinInput}
@@ -142,7 +189,7 @@ export const LocationModal: React.FC = () => {
               type="submit"
               className="thz-btn-primary"
               disabled={loading || pinInput.length !== 6}
-              style={{ minWidth: '120px' }}
+              style={{ minWidth: '110px' }}
             >
               {loading ? 'Checking...' : 'Check'}
             </button>
@@ -152,7 +199,7 @@ export const LocationModal: React.FC = () => {
         {/* Validation Error */}
         {errorMsg && (
           <div className="thz-notice-banner warning" role="alert" style={{ marginBottom: '16px' }}>
-            <span>⚠️</span>
+            <FiAlertTriangle size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
             <span>{errorMsg}</span>
           </div>
         )}
@@ -168,7 +215,7 @@ export const LocationModal: React.FC = () => {
                 color: 'var(--thz-success-text)',
               }}
             >
-              <span>🟢</span>
+              <FiCheckCircle size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
               <div>
                 <strong>Delivery Available</strong>
                 <p style={{ fontSize: '0.85rem', marginTop: '2px' }}>
@@ -192,7 +239,7 @@ export const LocationModal: React.FC = () => {
         {checkResult && !checkResult.serviceable && (
           <div style={{ marginBottom: '16px' }}>
             <div className="thz-notice-banner warning" role="status">
-              <span>⚠️</span>
+              <FiAlertTriangle size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
               <div>
                 <strong>Delivery not available in this area</strong>
                 <p style={{ fontSize: '0.85rem', marginTop: '4px' }}>
@@ -240,7 +287,7 @@ export const LocationModal: React.FC = () => {
             Clear Location (Browse Unlocalized)
           </button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

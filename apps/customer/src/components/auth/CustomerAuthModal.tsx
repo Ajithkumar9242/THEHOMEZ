@@ -1,4 +1,6 @@
 import React, { useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
+import { FiX } from 'react-icons/fi';
 import type { IAuthUser } from '@thehomez/shared-types';
 import type { ICustomerAuthContextContract } from './auth-ui.types.js';
 import { useOptionalAuthContext } from './AuthUiContext.js';
@@ -71,21 +73,29 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   };
 
   return (
-    <div
+    <motion.div
       className="thz-auth-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.16 }}
       onClick={handleBackdropClick}
     >
-      <div className="thz-auth-modal-shell">
+      <motion.div
+        className="thz-auth-modal-shell"
+        initial={{ opacity: 0, y: 12, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      >
         <button
           type="button"
           className="thz-auth-modal-close"
           onClick={resolvedOnClose}
           aria-label="Close sign in dialog"
         >
-          <span aria-hidden="true">×</span>
+          <FiX size={20} aria-hidden="true" />
         </button>
 
         <CustomerAuthFlow
@@ -97,7 +107,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           initialPhone={initialPhone}
           showBrand
         />
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

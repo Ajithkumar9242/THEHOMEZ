@@ -6,6 +6,7 @@
  */
 
 import React from 'react';
+import { FiMapPin, FiPackage, FiUser } from 'react-icons/fi';
 import { useStorefront } from '../../context/StorefrontContext.js';
 
 export interface AccountNavigationProps {
@@ -23,7 +24,8 @@ export const AccountNavigation: React.FC<AccountNavigationProps> = ({ activeTab 
         onClick={navigateToAccount}
         aria-current={activeTab === 'overview' ? 'page' : undefined}
       >
-        Account Overview
+        <FiUser size={15} aria-hidden="true" />
+        <span>Account Overview</span>
       </button>
       <button
         type="button"
@@ -31,7 +33,8 @@ export const AccountNavigation: React.FC<AccountNavigationProps> = ({ activeTab 
         onClick={navigateToOrders}
         aria-current={activeTab === 'orders' ? 'page' : undefined}
       >
-        Order History
+        <FiPackage size={15} aria-hidden="true" />
+        <span>Order History</span>
       </button>
       <button
         type="button"
@@ -39,7 +42,8 @@ export const AccountNavigation: React.FC<AccountNavigationProps> = ({ activeTab 
         onClick={navigateToAddresses}
         aria-current={activeTab === 'addresses' ? 'page' : undefined}
       >
-        Saved Addresses
+        <FiMapPin size={15} aria-hidden="true" />
+        <span>Saved Addresses</span>
       </button>
     </nav>
   );

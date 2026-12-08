@@ -388,7 +388,7 @@ describe('Phase 2.1: Guest Cart & Slide-Over Cart Drawer', () => {
     });
   });
 
-  it('isolates guest cart from authenticated user cart without sending X-Cart-Session-Token after login', async () => {
+  it('migrates guest cart into authenticated user cart on OTP login and clears guest token after merge', async () => {
     window.history.replaceState(null, '', '/cart');
     const user = makeCustomerUser();
     const guestCart = makeCartSummary({
@@ -396,14 +396,18 @@ describe('Phase 2.1: Guest Cart & Slide-Over Cart Drawer', () => {
       ownerType: 'GUEST',
       items: [makeCartItem({ title: 'Guest Cement Bag' })],
     });
-    const authCart = makeCartSummary({
+    const mergedCart = makeCartSummary({
       cartId: 'cart-user-only',
       ownerType: 'USER',
-      items: [makeCartItem({ itemId: 'item-auth-1', title: 'Authenticated Steel Bar' })],
+      items: [
+        makeCartItem({ itemId: 'item-auth-1', title: 'Authenticated Steel Bar' }),
+        makeCartItem({ itemId: 'item-merged-guest', title: 'Guest Cement Bag' }),
+      ],
     });
 
     let authenticated = false;
     const authCartHeaders: Array<string | null> = [];
+    let migrateCalled = false;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -436,10 +440,22 @@ describe('Phase 2.1: Guest Cart & Slide-Over Cart Drawer', () => {
           },
         });
       }
+      if (url === '/api/v1/cart/migrate') {
+        migrateCalled = true;
+        authCartHeaders.push(headers.get('X-Cart-Session-Token'));
+        return jsonResponse({
+          success: true,
+          data: {
+            migrated: true,
+            alreadyMigrated: false,
+            cart: mergedCart,
+          },
+        });
+      }
       if (url === '/api/v1/cart') {
         if (headers.get('Authorization')) {
           authCartHeaders.push(headers.get('X-Cart-Session-Token'));
-          return jsonResponse({ success: true, data: authCart });
+          return jsonResponse({ success: true, data: mergedCart });
         }
         return jsonResponse({ success: true, data: guestCart });
       }
@@ -467,10 +483,11 @@ describe('Phase 2.1: Guest Cart & Slide-Over Cart Drawer', () => {
     }
     fireEvent.click(screen.getByRole('button', { name: /Verify & Continue/i }));
 
-    // Authenticated user sees their own cart without guest item or X-Cart-Session-Token header
+    // Authenticated user sees both their existing cart item and migrated guest item
     expect(await screen.findByText('Authenticated Steel Bar')).toBeInTheDocument();
-    expect(screen.queryByText('Guest Cement Bag')).not.toBeInTheDocument();
-    expect(authCartHeaders.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Guest Cement Bag')).toBeInTheDocument();
+    expect(migrateCalled).toBe(true);
+    expect(getStoredGuestCartToken()).toBeNull();
     expect(authCartHeaders.every((token) => token === null)).toBe(true);
   });
 });

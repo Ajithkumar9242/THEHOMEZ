@@ -1463,4 +1463,205 @@ describe('Milestone 5B.2: Customer Cart (Backend)', () => {
       expect(joinedLogs).not.toContain('Simulated transient storage outage');
     });
   });
+
+  describe('Guest Cart Migration (POST /api/v1/cart/migrate)', () => {
+    it('requires authentication and valid UUID v4 guestSessionToken', async () => {
+      if (!isDbConnected) return;
+      const unauthRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .send({ guestSessionToken: guestToken1 });
+      expect(unauthRes.status).toBe(401);
+
+      const badTokenRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ guestSessionToken: 'not-a-uuid' });
+      expect(badTokenRes.status).toBe(400);
+    });
+
+    it('atomically merges guest items into existing authenticated cart, clamps max qty, and is idempotent on retry', async () => {
+      if (!isDbConnected) return;
+      const freshGuestToken = crypto.randomUUID();
+      // 1. Guest adds discreteProduct (qty 39, valid for MOQ 5 step 2) and bulkProduct (qty 1.000)
+      const g1 = await request(app)
+        .post('/api/v1/cart/items')
+        .set(CART_SESSION_TOKEN_HEADER, freshGuestToken)
+        .send({
+          productId: discreteProduct._id.toString(),
+          variantId: null,
+          quantity: '39',
+          pincode: regionalPincode,
+        });
+      expect(g1.status).toBe(200);
+
+      const g2 = await request(app)
+        .post('/api/v1/cart/items')
+        .set(CART_SESSION_TOKEN_HEADER, freshGuestToken)
+        .send({
+          productId: bulkProduct._id.toString(),
+          variantId: null,
+          quantity: '1.000',
+        });
+      expect(g2.status).toBe(200);
+
+      // 2. Authenticated customerA already has discreteProduct (qty 19; combined 58 > max 50 -> clamped to 49)
+      const u1 = await request(app)
+        .post('/api/v1/cart/items')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({
+          productId: discreteProduct._id.toString(),
+          variantId: null,
+          quantity: '19',
+        });
+      expect(u1.status).toBe(200);
+
+      // 3. Migrate guest cart into customerA's cart
+      const migrateRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ guestSessionToken: freshGuestToken });
+
+      expect(migrateRes.status).toBe(200);
+      expect(migrateRes.body.success).toBe(true);
+      expect(migrateRes.body.data.migrated).toBe(true);
+      expect(migrateRes.body.data.alreadyMigrated).toBe(false);
+      expect(migrateRes.body.data.notices?.some((n: { code: string }) => n.code === 'QUANTITY_CLAMPED_TO_MAX')).toBe(true);
+
+      const mergedCart = cartSummaryDtoSchema.parse(migrateRes.body.data.cart);
+      expect(mergedCart.ownerType).toBe('USER');
+      expect(mergedCart.pincode).toBe(regionalPincode);
+      expect(mergedCart.items).toHaveLength(2);
+
+      const discreteLine = mergedCart.items.find((i) => i.productId === discreteProduct._id.toString());
+      const bulkLine = mergedCart.items.find((i) => i.productId === bulkProduct._id.toString());
+      expect(discreteLine?.quantity).toBe('49');
+      expect(bulkLine?.quantity).toBe('1.000');
+
+      // 4. Guest cart document was deleted
+      const guestDoc = await CartModel.findOne({
+        ownerType: 'GUEST',
+        sessionTokenHash: hashToken(freshGuestToken),
+      });
+      expect(guestDoc).toBeNull();
+
+      // 5. Idempotent retry returns alreadyMigrated: true without duplicating items
+      const retryRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ guestSessionToken: freshGuestToken });
+
+      expect(retryRes.status).toBe(200);
+      expect(retryRes.body.data.migrated).toBe(false);
+      expect(retryRes.body.data.alreadyMigrated).toBe(true);
+      const retryCart = cartSummaryDtoSchema.parse(retryRes.body.data.cart);
+      expect(retryCart.items).toHaveLength(2);
+      expect(
+        retryCart.items.find((i) => i.productId === discreteProduct._id.toString())?.quantity,
+      ).toBe('49');
+    });
+
+    it('handles expired guest carts safely without merging stale items', async () => {
+      if (!isDbConnected) return;
+      await CartModel.create({
+        ownerType: 'GUEST',
+        userId: null,
+        sessionTokenHash: hashToken(guestToken2),
+        pincode: regionalPincode,
+        items: [
+          {
+            productId: discreteProduct._id,
+            variantId: null,
+            quantity: '5',
+            acknowledgedUnitPricePaise: 38000,
+            addedAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+          },
+        ],
+        version: 1,
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+
+      const res = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({ guestSessionToken: guestToken2 });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.migrated).toBe(false);
+      expect(res.body.data.notices?.[0]?.code).toBe('GUEST_CART_EXPIRED');
+      expect(res.body.data.cart.items).toHaveLength(0);
+    });
+
+    it('preserves guest cart on failed migration and isolates migrated cart to owning customer', async () => {
+      if (!isDbConnected) return;
+
+      const failGuestToken = '33333333-3333-4333-8333-333333333333';
+      await request(app)
+        .post('/api/v1/cart/items')
+        .set(CART_SESSION_TOKEN_HEADER, failGuestToken)
+        .send({
+          productId: discreteProduct._id.toString(),
+          variantId: null,
+          quantity: '5',
+          pincode: regionalPincode,
+        })
+        .expect(200);
+
+      // Simulate transient DB failure during user cart persistence inside transaction
+      const spy = vi
+        .spyOn(CartModel, 'findOneAndUpdate')
+        .mockRejectedValueOnce(new Error('Simulated migration write failure'));
+
+      // Ensure customerA already has a cart doc so findOneAndUpdate is hit
+      await request(app)
+        .post('/api/v1/cart/items')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({
+          productId: bulkProduct._id.toString(),
+          variantId: null,
+          quantity: '0.500',
+        })
+        .expect(200);
+
+      const failRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ guestSessionToken: failGuestToken });
+      spy.mockRestore();
+
+      expect(failRes.status).toBe(500);
+
+      // Guest cart MUST still exist intact in MongoDB
+      const preservedGuest = await request(app)
+        .get('/api/v1/cart')
+        .set(CART_SESSION_TOKEN_HEADER, failGuestToken);
+      expect(preservedGuest.status).toBe(200);
+      expect(preservedGuest.body.data.items).toHaveLength(1);
+
+      // Retry migration succeeds for customerA
+      const okRes = await request(app)
+        .post('/api/v1/cart/migrate')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ guestSessionToken: failGuestToken });
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.data.migrated).toBe(true);
+
+      // Subsequent authenticated GET /api/v1/cart for customerA returns merged items
+      const getAuthA = await request(app)
+        .get('/api/v1/cart')
+        .set('Authorization', `Bearer ${tokenA}`);
+      expect(getAuthA.status).toBe(200);
+      expect(getAuthA.body.data.items).toHaveLength(2);
+
+      // CustomerB's cart remains isolated and does not receive customerA's migrated items
+      const getAuthB = await request(app)
+        .get('/api/v1/cart')
+        .set('Authorization', `Bearer ${tokenB}`);
+      expect(getAuthB.status).toBe(200);
+      expect(
+        getAuthB.body.data.items.some(
+          (i: { productId: string }) => i.productId === discreteProduct._id.toString(),
+        ),
+      ).toBe(false);
+    });
+  });
 });

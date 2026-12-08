@@ -11,6 +11,8 @@
  */
 
 import React, { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { FiMinus, FiPlus, FiShoppingBag, FiTrash2, FiX } from 'react-icons/fi';
 import { formatPaiseToINR, type ICartItemDto } from '@thehomez/shared-types';
 import { useOptionalCart } from '../../context/CartContext.js';
 import { useStorefront } from '../../context/StorefrontContext.js';
@@ -83,7 +85,7 @@ const CartDrawerItem: React.FC<DrawerItemProps> = ({
             disabled={rowBusy}
             aria-label={`Remove ${item.title} from cart`}
           >
-            {isPending ? '…' : 'Remove'}
+            {isPending ? '…' : <FiTrash2 size={14} aria-hidden="true" />}
           </button>
         </div>
 
@@ -114,7 +116,7 @@ const CartDrawerItem: React.FC<DrawerItemProps> = ({
               disabled={!canDecrement}
               aria-label={`Decrease quantity of ${item.title}`}
             >
-              −
+              <FiMinus size={14} aria-hidden="true" />
             </button>
             <span className="thz-drawer-qty-value">
               {item.quantity} {item.unitCode}
@@ -126,7 +128,7 @@ const CartDrawerItem: React.FC<DrawerItemProps> = ({
               disabled={!canIncrement}
               aria-label={`Increase quantity of ${item.title}`}
             >
-              +
+              <FiPlus size={14} aria-hidden="true" />
             </button>
           </div>
 
@@ -214,7 +216,7 @@ export const CartDrawer: React.FC = () => {
     };
   }, [isDrawerOpen, cartCtx]);
 
-  if (!cartCtx || !isDrawerOpen) {
+  if (!cartCtx) {
     return null;
   }
 
@@ -222,13 +224,17 @@ export const CartDrawer: React.FC = () => {
     cart,
     isLoading,
     error,
+    notice,
     isMutatingCart,
     pendingItemIds,
+    pendingMigrationToken,
     closeDrawer,
+    retryGuestCartMigration,
     loadCart,
     updateItemQuantity,
     removeItem,
     clearError,
+    clearNotice,
   } = cartCtx;
 
   const isBusy = isMutatingCart || isLoading || Object.keys(pendingItemIds).length > 0;
@@ -266,45 +272,58 @@ export const CartDrawer: React.FC = () => {
   };
 
   return (
-    <div
-      className="thz-drawer-backdrop"
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          closeDrawer();
-        }
-      }}
-    >
-      <div
-        ref={drawerRef}
-        className="thz-cart-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="thz-cart-drawer-title"
-      >
-        <header className="thz-drawer-header">
-          <div>
-            <h2 id="thz-cart-drawer-title" className="thz-drawer-title">
-              Shopping Cart
-            </h2>
-            {cart ? (
-              <p className="thz-drawer-subtitle">
-                {cart.totalItemCount} {cart.totalItemCount === 1 ? 'item' : 'items'}
-                {cart.ownerType === 'GUEST' ? ' · Guest Cart' : ''}
-              </p>
-            ) : null}
-          </div>
-
-          <button
-            ref={closeButtonRef}
-            type="button"
-            className="thz-drawer-close-btn"
-            onClick={closeDrawer}
-            aria-label="Close cart drawer"
+    <AnimatePresence>
+      {isDrawerOpen ? (
+        <motion.div
+          className="thz-drawer-backdrop"
+          role="presentation"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              closeDrawer();
+            }
+          }}
+        >
+          <motion.div
+            ref={drawerRef}
+            className="thz-cart-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="thz-cart-drawer-title"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
-            ✕
-          </button>
-        </header>
+            <header className="thz-drawer-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <FiShoppingBag size={20} aria-hidden="true" style={{ color: 'var(--thz-primary)' }} />
+                <div>
+                  <h2 id="thz-cart-drawer-title" className="thz-drawer-title">
+                    Shopping Cart
+                  </h2>
+                  {cart ? (
+                    <p className="thz-drawer-subtitle">
+                      {cart.totalItemCount} {cart.totalItemCount === 1 ? 'item' : 'items'}
+                      {cart.ownerType === 'GUEST' ? ' · Guest Cart' : ''}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              <button
+                ref={closeButtonRef}
+                type="button"
+                className="thz-drawer-close-btn"
+                onClick={closeDrawer}
+                aria-label="Close cart drawer"
+              >
+                <FiX size={20} aria-hidden="true" />
+              </button>
+            </header>
 
         <div className="thz-drawer-body">
           {error ? (
@@ -316,10 +335,16 @@ export const CartDrawer: React.FC = () => {
                 <button
                   type="button"
                   className="thz-btn-secondary thz-btn-compact"
-                  onClick={() => void loadCart({ syncPincodeIfSet: pincode })}
+                  onClick={() => {
+                    if (pendingMigrationToken) {
+                      void retryGuestCartMigration();
+                    } else {
+                      void loadCart({ syncPincodeIfSet: pincode });
+                    }
+                  }}
                   disabled={isLoading}
                 >
-                  Retry
+                  {pendingMigrationToken ? 'Retry Merge' : 'Retry'}
                 </button>
                 <button
                   type="button"
@@ -330,6 +355,20 @@ export const CartDrawer: React.FC = () => {
                   ×
                 </button>
               </div>
+            </div>
+          ) : null}
+
+          {notice ? (
+            <div className="thz-cart-notice-banner" role="status" aria-live="polite">
+              <span>{notice}</span>
+              <button
+                type="button"
+                className="thz-notice-dismiss"
+                onClick={clearNotice}
+                aria-label="Dismiss notice"
+              >
+                ×
+              </button>
             </div>
           ) : null}
 
@@ -414,7 +453,9 @@ export const CartDrawer: React.FC = () => {
             ) : null}
           </div>
         </footer>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 };

@@ -20,10 +20,14 @@ import { ProductListingView } from '../views/ProductListingView.js';
 import { HomeView } from '../views/HomeView.js';
 
 const VIEWPORTS = [
+  { name: '320x640 (Small Mobile)', width: 320, height: 640 },
   { name: '360x640 (Compact Mobile)', width: 360, height: 640 },
+  { name: '375x812 (Standard Mobile)', width: 375, height: 812 },
   { name: '390x844 (Standard Mobile / iPhone 12-15)', width: 390, height: 844 },
   { name: '430x932 (Large Mobile / iPhone Pro Max)', width: 430, height: 932 },
+  { name: '600x900 (Large Phablet / Small Tablet)', width: 600, height: 900 },
   { name: '768x1024 (Tablet / iPad Portrait)', width: 768, height: 1024 },
+  { name: '820x1180 (Tablet / iPad Air)', width: 820, height: 1180 },
   { name: '1024x768 (Laptop)', width: 1024, height: 768 },
   { name: '1280x800 (Standard Desktop)', width: 1280, height: 800 },
   { name: '1440x900 (Wide Desktop)', width: 1440, height: 900 },

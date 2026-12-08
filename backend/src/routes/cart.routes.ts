@@ -4,12 +4,15 @@ import {
   acknowledgeCartPricesSchema,
   addCartItemSchema,
   cartItemIdParamSchema,
+  migrateGuestCartSchema,
   updateCartItemQuantitySchema,
   updateCartLocationSchema,
   validateCartSchema,
 } from '@thehomez/shared-types';
 import {
+  authenticate,
   createApiRateLimiter,
+  requireCustomerPrincipal,
   enforceOptionalCustomerPrincipal,
   optionalAuthenticate,
   validateBody,
@@ -135,6 +138,16 @@ export function createCartRouter(controller?: CartController): Router {
     validateQuery(emptyQuerySchema),
     validateBody(clearCartBodySchema),
     resolvedController.clearCart,
+  );
+
+  router.post(
+    '/migrate',
+    apiLimiter,
+    authenticate,
+    requireCustomerPrincipal,
+    validateQuery(emptyQuerySchema),
+    validateBody(migrateGuestCartSchema),
+    resolvedController.migrateGuestCart,
   );
 
   return router;

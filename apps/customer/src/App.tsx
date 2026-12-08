@@ -11,13 +11,17 @@
  */
 
 import React, { useEffect } from 'react';
+import { MotionConfig } from 'framer-motion';
 import type { AuthClient } from './api/auth-client.js';
 import { AuthProvider, useAuth } from './context/AuthContext.js';
+import { ThemeProvider } from './context/ThemeContext.js';
 import { StorefrontProvider, useStorefront } from './context/StorefrontContext.js';
 import { CartProvider } from './context/CartContext.js';
 import { Header } from './components/layout/Header.js';
+import { MobileBottomNav } from './components/layout/MobileBottomNav.js';
 import { Footer } from './components/layout/Footer.js';
 import { LocationModal } from './components/location/LocationModal.js';
+import { LocationPromptBanner } from './components/location/LocationPromptBanner.js';
 import { CustomerAuthModal } from './components/auth/CustomerAuthModal.js';
 import { CustomerLoginView } from './components/auth/CustomerLoginView.js';
 import { CartDrawer } from './components/cart/CartDrawer.js';
@@ -177,21 +181,27 @@ const MainRouter: React.FC = () => {
 
 export const App: React.FC<AppProps> = ({ authClient, skipInitialRestore = false }) => {
   return (
-    <AuthProvider client={authClient} skipInitialRestore={skipInitialRestore}>
-      <StorefrontProvider>
-        <CartProvider>
-          <div className="thz-app-container">
-            <Header />
-            <SessionNoticeBanner />
-            <MainRouter />
-            <CartDrawer />
-            <CustomerAuthModal />
-            <LocationModal />
-            <Footer />
-          </div>
-        </CartProvider>
-      </StorefrontProvider>
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <AuthProvider client={authClient} skipInitialRestore={skipInitialRestore}>
+          <StorefrontProvider>
+            <CartProvider>
+              <div className="thz-app-container">
+                <Header />
+                <SessionNoticeBanner />
+                <LocationPromptBanner />
+                <MainRouter />
+                <CartDrawer />
+                <CustomerAuthModal />
+                <LocationModal />
+                <Footer />
+                <MobileBottomNav />
+              </div>
+            </CartProvider>
+          </StorefrontProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </MotionConfig>
   );
 };
 

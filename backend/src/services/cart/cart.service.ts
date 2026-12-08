@@ -16,10 +16,12 @@ import {
   type IB2BVolumeTier,
   type ICartItemDto,
   type ICartItemPriceDriftDto,
+  type ICartMigrationNoticeDto,
   type ICartSummaryDto,
   type ICartValidationIssueDto,
   type ICartValidationResultDto,
   type ICommerceServiceAreaSummary,
+  type IMigrateGuestCartResponseDto,
   type IUpdateCartItemQuantityRequestDto,
   type IUpdateCartLocationRequestDto,
   type IValidateCartRequestDto,
@@ -2097,6 +2099,319 @@ export class CartService {
     }
 
     return this.hydrateCartDocument(savedCart, owner, snapshot.pincode);
+  }
+
+  /**
+   * Atomically and idempotently merges a guest cart (identified by SHA-256 hash of
+   * `X-Cart-Session-Token`) into the authenticated customer's `USER` cart.
+   *
+   * Merge rules:
+   * - Matching `(productId, variantId)` items sum quantities via `ExactDecimalQuantity`
+   *   and clamp to `maxOrderQuantity` (step-aligned) if exceeded.
+   * - Distinct item count is bounded by `MAX_CART_ITEMS` (50).
+   * - All products, variants, unit constraints, and authoritative prices are re-resolved server-side.
+   * - Guest cart document is deleted inside the same MongoDB transaction only after user cart persistence.
+   * - Retrying with an already-migrated or empty guest token returns `alreadyMigrated: true` cleanly.
+   */
+  public async migrateGuestCart(
+    userId: string,
+    guestSessionTokenHash: string,
+  ): Promise<IMigrateGuestCartResponseDto> {
+    const userOwner: CartOwnerIdentity = { ownerType: 'USER', userId };
+    const lockKey = `USER:${userId}`;
+
+    const txResult = await this.withOwnerLock(lockKey, () =>
+      withTransaction(async (session) => {
+        const guestCart = await CartModel.findOne({
+          ownerType: 'GUEST',
+          sessionTokenHash: guestSessionTokenHash,
+        }).session(session);
+
+        const userObjId = new Types.ObjectId(userId);
+        const existingUserCart = await CartModel.findOne({
+          ownerType: 'USER',
+          userId: userObjId,
+        }).session(session);
+
+        if (!guestCart || guestCart.items.length === 0) {
+          if (guestCart) {
+            await CartModel.deleteOne({ _id: guestCart._id }).session(session);
+          }
+          return {
+            migrated: false,
+            alreadyMigrated: true,
+            savedUserCart: existingUserCart,
+            effectivePincode: existingUserCart?.pincode ?? null,
+            notices: [] as ICartMigrationNoticeDto[],
+          };
+        }
+
+        if (guestCart.expiresAt && guestCart.expiresAt.getTime() <= Date.now()) {
+          await CartModel.deleteOne({ _id: guestCart._id }).session(session);
+          return {
+            migrated: false,
+            alreadyMigrated: false,
+            savedUserCart: existingUserCart,
+            effectivePincode: existingUserCart?.pincode ?? null,
+            notices: [
+              {
+                code: 'GUEST_CART_EXPIRED',
+                message: 'Your guest cart session expired before sign-in.',
+              },
+            ] as ICartMigrationNoticeDto[],
+          };
+        }
+
+        const effectivePincode = existingUserCart?.pincode ?? guestCart.pincode ?? null;
+        const mergedItems: ICartItemSubdocument[] = existingUserCart
+          ? existingUserCart.items.map((item) => ({
+              _id: item._id,
+              productId: item.productId,
+              variantId: item.variantId ?? null,
+              quantity: item.quantity,
+              acknowledgedUnitPricePaise: item.acknowledgedUnitPricePaise ?? null,
+              acknowledgedPincode: item.acknowledgedPincode ?? null,
+              addedAt: item.addedAt,
+            }))
+          : [];
+
+        const notices: ICartMigrationNoticeDto[] = [];
+
+        for (const guestItem of guestCart.items) {
+          const productIdStr = guestItem.productId.toString();
+          const variantIdStr = guestItem.variantId ? guestItem.variantId.toString() : null;
+
+          let target: IResolvedSellableTarget;
+          try {
+            target = await this.resolveSellableTarget(productIdStr, variantIdStr, session);
+          } catch {
+            notices.push({
+              code: 'ITEM_UNAVAILABLE_SKIPPED',
+              message: 'An unavailable item from your guest cart could not be migrated.',
+              productId: productIdStr,
+              variantId: variantIdStr,
+            });
+            continue;
+          }
+
+          const targetVariantObjId = target.targetVariantId
+            ? new Types.ObjectId(target.targetVariantId)
+            : null;
+          const matchIndex = mergedItems.findIndex(
+            (item) =>
+              item.productId.equals(target.product._id) &&
+              sameVariantRef(item.variantId, targetVariantObjId),
+          );
+
+          const constraints = {
+            unitCode: target.unitCode,
+            quantityPrecision: target.quantityPrecision,
+            minOrderQuantity: target.minOrderQuantity,
+            maxOrderQuantity: target.maxOrderQuantity,
+            stepIncrement: target.stepIncrement,
+          };
+
+          let finalQuantity: string;
+          if (matchIndex >= 0) {
+            const existingEntry = mergedItems[matchIndex]!;
+            try {
+              const existingScaled = ExactDecimalQuantity.toScaledBigInt(
+                existingEntry.quantity,
+                target.quantityPrecision,
+              );
+              const guestScaled = ExactDecimalQuantity.toScaledBigInt(
+                guestItem.quantity,
+                target.quantityPrecision,
+              );
+              const candidateSum = ExactDecimalQuantity.fromScaledBigInt(
+                existingScaled + guestScaled,
+                target.quantityPrecision,
+              );
+              const validation = ExactDecimalQuantity.validate(candidateSum, constraints);
+              if (validation.isValid) {
+                finalQuantity = candidateSum;
+              } else if (
+                validation.errorCode === CART_ERROR_CODES.QUANTITY_ABOVE_MAXIMUM &&
+                target.maxOrderQuantity
+              ) {
+                const maxValidation = ExactDecimalQuantity.validate(
+                  target.maxOrderQuantity,
+                  constraints,
+                );
+                if (maxValidation.isValid) {
+                  finalQuantity = target.maxOrderQuantity;
+                } else {
+                  const minScaled = ExactDecimalQuantity.toScaledBigInt(
+                    target.minOrderQuantity,
+                    target.quantityPrecision,
+                  );
+                  const maxScaled = ExactDecimalQuantity.toScaledBigInt(
+                    target.maxOrderQuantity,
+                    target.quantityPrecision,
+                  );
+                  const stepScaled = ExactDecimalQuantity.toScaledBigInt(
+                    target.stepIncrement,
+                    target.quantityPrecision,
+                  );
+                  const steps = stepScaled > 0n ? (maxScaled - minScaled) / stepScaled : 0n;
+                  const alignedScaled = minScaled + steps * stepScaled;
+                  finalQuantity = ExactDecimalQuantity.fromScaledBigInt(
+                    alignedScaled,
+                    target.quantityPrecision,
+                  );
+                }
+                notices.push({
+                  code: 'QUANTITY_CLAMPED_TO_MAX',
+                  message: `Quantity for ${target.product.title} was capped at ${finalQuantity} ${target.unitCode}.`,
+                  productId: target.product._id.toString(),
+                  variantId: target.targetVariantId,
+                });
+              } else {
+                notices.push({
+                  code: 'ITEM_QUANTITY_SKIPPED',
+                  message: `Could not merge ${target.product.title} due to unit quantity constraints.`,
+                  productId: target.product._id.toString(),
+                  variantId: target.targetVariantId,
+                });
+                continue;
+              }
+            } catch {
+              notices.push({
+                code: 'ITEM_QUANTITY_SKIPPED',
+                message: `Could not merge ${target.product.title} due to unit precision changes.`,
+                productId: target.product._id.toString(),
+                variantId: target.targetVariantId,
+              });
+              continue;
+            }
+          } else {
+            if (mergedItems.length >= MAX_CART_ITEMS) {
+              notices.push({
+                code: 'CART_MAX_ITEMS_REACHED',
+                message: `Cart limit of ${MAX_CART_ITEMS} distinct items reached; some guest items were skipped.`,
+                productId: target.product._id.toString(),
+                variantId: target.targetVariantId,
+              });
+              continue;
+            }
+            const validation = ExactDecimalQuantity.validate(guestItem.quantity, constraints);
+            if (!validation.isValid) {
+              notices.push({
+                code: 'ITEM_QUANTITY_SKIPPED',
+                message: `Guest item ${target.product.title} no longer meets unit quantity rules.`,
+                productId: target.product._id.toString(),
+                variantId: target.targetVariantId,
+              });
+              continue;
+            }
+            finalQuantity = guestItem.quantity;
+          }
+
+          let authoritativeUnitPricePaise: number;
+          try {
+            authoritativeUnitPricePaise = await this.resolveAuthoritativeUnitPricePaise({
+              owner: userOwner,
+              productId: target.product._id.toString(),
+              variantId: target.targetVariantId,
+              quantity: finalQuantity,
+              effectivePincode,
+              session,
+            });
+          } catch {
+            notices.push({
+              code: 'ITEM_UNPRICED_SKIPPED',
+              message: `${target.product.title} is not currently priced and was skipped.`,
+              productId: target.product._id.toString(),
+              variantId: target.targetVariantId,
+            });
+            continue;
+          }
+
+          if (matchIndex >= 0) {
+            mergedItems[matchIndex] = {
+              ...mergedItems[matchIndex]!,
+              quantity: finalQuantity,
+              acknowledgedUnitPricePaise: authoritativeUnitPricePaise,
+              acknowledgedPincode: effectivePincode,
+            };
+          } else {
+            mergedItems.push({
+              _id: new Types.ObjectId(),
+              productId: target.product._id,
+              variantId: targetVariantObjId,
+              quantity: finalQuantity,
+              acknowledgedUnitPricePaise: authoritativeUnitPricePaise,
+              acknowledgedPincode: effectivePincode,
+              addedAt: guestItem.addedAt ?? new Date(),
+            });
+          }
+        }
+
+        let savedUserCart: ICartDocument | null;
+        if (!existingUserCart) {
+          const [created] = await CartModel.create(
+            [
+              {
+                ownerType: 'USER',
+                userId: userObjId,
+                sessionTokenHash: null,
+                pincode: effectivePincode,
+                items: mergedItems,
+                version: 1,
+                expiresAt: null,
+              },
+            ],
+            { session },
+          );
+          savedUserCart = created ?? null;
+        } else {
+          savedUserCart = await CartModel.findOneAndUpdate(
+            { _id: existingUserCart._id, version: existingUserCart.version },
+            {
+              $set: {
+                pincode: effectivePincode,
+                items: mergedItems,
+              },
+              $inc: { version: 1 },
+            },
+            { new: true, runValidators: true, session },
+          );
+
+          if (!savedUserCart) {
+            throw new CartError(
+              'Cart version conflict during migration; please retry',
+              CART_ERROR_CODES.CART_VERSION_CONFLICT,
+              409,
+            );
+          }
+        }
+
+        await CartModel.deleteOne({ _id: guestCart._id }).session(session);
+
+        return {
+          migrated: true,
+          alreadyMigrated: false,
+          savedUserCart,
+          effectivePincode,
+          notices,
+        };
+      }),
+    );
+
+    const hydratedCart = txResult.savedUserCart
+      ? await this.hydrateCartDocument(
+          txResult.savedUserCart,
+          userOwner,
+          txResult.effectivePincode,
+        )
+      : await this.getCart(userOwner);
+
+    return {
+      migrated: txResult.migrated,
+      alreadyMigrated: txResult.alreadyMigrated,
+      cart: hydratedCart,
+      ...(txResult.notices.length > 0 ? { notices: txResult.notices } : {}),
+    };
   }
 }
 

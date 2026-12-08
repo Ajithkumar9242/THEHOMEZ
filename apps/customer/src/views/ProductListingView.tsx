@@ -3,26 +3,57 @@
  *
  * Implements:
  * - Direct execution against GET /api/v1/storefront/products or /storefront/search
- * - Canonical sorting (AC-DISCOV-17)
- * - Strict pagination limits (1 to 50 items per AC-DISCOV-18)
- * - Brand, price range, and in-stock filtering
- * - Loading skeletons, empty results, and error recovery
+ * - Multi-brand selection (parallel backend queries per brand when >1 selected)
+ * - Live mode and Apply mode filtering + Mobile Filter Bottom Sheet
+ * - Active filter chips, selected filter count, and Clear All
+ * - Canonical sorting (AC-DISCOV-17) and bounded pagination (1 to 50)
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { FiAlertTriangle, FiFilter, FiX } from 'react-icons/fi';
 import { useStorefront } from '../context/StorefrontContext.js';
 import { ProductCard } from '../components/catalog/ProductCard.js';
-import { FilterSidebar } from '../components/catalog/FilterSidebar.js';
+import {
+  FilterSidebar,
+  countActiveFilters,
+  type ExtendedFilterState,
+  type FilterInteractionMode,
+} from '../components/catalog/FilterSidebar.js';
 import { SortSelector } from '../components/catalog/SortSelector.js';
 import { LoadingSkeleton } from '../components/common/LoadingSkeleton.js';
 import { EmptyState } from '../components/common/EmptyState.js';
 import { ErrorDisplay } from '../components/common/ErrorBoundary.js';
 import type {
+  ICategoryTreeItem,
   IStorefrontProductCard,
   IStorefrontPagination,
   StorefrontSortOption,
   IStorefrontProductQuery,
 } from '@thehomez/shared-types';
+
+function resolveProductSortPrice(p: IStorefrontProductCard): number {
+  return p.hasVariants ? p.priceRange.minPricePaise : p.pricing.pricePaise;
+}
+
+function sortMergedProducts(
+  items: IStorefrontProductCard[],
+  sort?: StorefrontSortOption,
+): IStorefrontProductCard[] {
+  const copy = [...items];
+  switch (sort) {
+    case 'price_asc':
+      return copy.sort((a, b) => resolveProductSortPrice(a) - resolveProductSortPrice(b));
+    case 'price_desc':
+      return copy.sort((a, b) => resolveProductSortPrice(b) - resolveProductSortPrice(a));
+    case 'title_asc':
+      return copy.sort((a, b) => a.title.localeCompare(b.title));
+    case 'title_desc':
+      return copy.sort((a, b) => b.title.localeCompare(a.title));
+    default:
+      return copy;
+  }
+}
 
 export const ProductListingView: React.FC = () => {
   const {
@@ -47,20 +78,39 @@ export const ProductListingView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [availableBrands, setAvailableBrands] = useState<string[]>([]);
+  const [categories, setCategories] = useState<ICategoryTreeItem[]>([]);
+  const [filterMode, setFilterMode] = useState<FilterInteractionMode>('live');
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   // Active query state
-  const [queryState, setQueryState] = useState<IStorefrontProductQuery>({
+  const [queryState, setQueryState] = useState<ExtendedFilterState>(() => ({
     ...plpFilters,
+    ...(plpFilters.brand
+      ? {
+          brands: plpFilters.brand
+            .split(',')
+            .map((b) => b.trim())
+            .filter(Boolean),
+        }
+      : {}),
     pincode: pincode || undefined,
     limit: 20,
     page: plpFilters.page ?? 1,
-  });
+  }));
 
   // Sync external filters from context
   useEffect(() => {
     setQueryState((prev) => ({
       ...prev,
       ...plpFilters,
+      ...(plpFilters.brand
+        ? {
+            brands: plpFilters.brand
+              .split(',')
+              .map((b) => b.trim())
+              .filter(Boolean),
+          }
+        : {}),
       pincode: pincode || undefined,
     }));
   }, [plpFilters, pincode]);
@@ -70,33 +120,87 @@ export const ProductListingView: React.FC = () => {
       setLoading(true);
       setError(null);
 
-      const discoveryQuery: IStorefrontProductQuery = {
+      const selectedBrands =
+        queryState.brands && queryState.brands.length > 0
+          ? queryState.brands
+          : queryState.brand
+            ? queryState.brand
+                .split(',')
+                .map((b) => b.trim())
+                .filter(Boolean)
+            : [];
+
+      const baseQuery: IStorefrontProductQuery = {
         ...queryState,
         pincode: pincode || undefined,
+        includeFacets: true,
       };
-      // Preserve the requested filter in the URL/state until a location is known,
-      // but only ask the API to apply local stock filtering with a PIN.
-      if (!pincode) delete discoveryQuery.inStockOnly;
+      delete (baseQuery as ExtendedFilterState).brands;
+      if (!pincode) delete baseQuery.inStockOnly;
 
-      let response;
-      if (searchQueryText.trim().length >= 2) {
-        response = await apiClient.searchProducts({
-          q: searchQueryText.trim(),
-          ...discoveryQuery,
-        });
+      const fetchSingle = async (q: IStorefrontProductQuery) => {
+        if (searchQueryText.trim().length >= 2) {
+          return apiClient.searchProducts({
+            q: searchQueryText.trim(),
+            ...q,
+          });
+        }
+        return apiClient.listProducts(q);
+      };
+
+      if (selectedBrands.length <= 1) {
+        const singleQuery: IStorefrontProductQuery = {
+          ...baseQuery,
+          ...(selectedBrands.length === 1 ? { brand: selectedBrands[0] } : {}),
+        };
+        if (selectedBrands.length === 0) delete singleQuery.brand;
+
+        const response = await fetchSingle(singleQuery);
+        setProducts(response.items);
+        setPagination(response.pagination);
+
+        const facetBrands = response.facets?.brands?.map((b) => b.brand).filter(Boolean) ?? [];
+        const itemBrands = response.items.map((i) => i.brand).filter(Boolean);
+        const discovered = Array.from(new Set([...facetBrands, ...itemBrands]));
+        if (discovered.length > 0) {
+          setAvailableBrands((prev) => Array.from(new Set([...prev, ...discovered])));
+        }
       } else {
-        response = await apiClient.listProducts(discoveryQuery);
-      }
+        const responses = await Promise.all(
+          selectedBrands.map((brandName) =>
+            fetchSingle({
+              ...baseQuery,
+              brand: brandName,
+              page: 1,
+            }),
+          ),
+        );
 
-      setProducts(response.items);
-      setPagination(response.pagination);
+        const mergedMap = new Map<string, IStorefrontProductCard>();
+        const discoveredBrands = new Set<string>();
+        for (const res of responses) {
+          for (const item of res.items) {
+            mergedMap.set(item.id, item);
+            if (item.brand) discoveredBrands.add(item.brand);
+          }
+          for (const b of res.facets?.brands ?? []) {
+            if (b.brand) discoveredBrands.add(b.brand);
+          }
+        }
 
-      // Extract brands from facets if present or collect distinct from items
-      if (response.facets?.brands && response.facets.brands.length > 0) {
-        setAvailableBrands(response.facets.brands.map((b) => b.brand));
-      } else if (response.items.length > 0) {
-        const brands = Array.from(new Set(response.items.map((i) => i.brand))).filter(Boolean);
-        if (brands.length > 0) setAvailableBrands(brands);
+        const mergedItems = sortMergedProducts(Array.from(mergedMap.values()), queryState.sort);
+        setProducts(mergedItems);
+        setPagination({
+          total: mergedItems.length,
+          page: 1,
+          limit: queryState.limit ?? 20,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPrevPage: false,
+        });
+        if (discoveredBrands.size > 0) {
+          setAvailableBrands((prev) => Array.from(new Set([...prev, ...discoveredBrands])));
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to retrieve materials catalogue');
@@ -109,12 +213,39 @@ export const ProductListingView: React.FC = () => {
     loadProducts();
   }, [loadProducts]);
 
+  // Fetch categories for filter dropdown after initial product load (best-effort)
+  useEffect(() => {
+    let mounted = true;
+    apiClient
+      .getCategories()
+      .then((cats) => {
+        if (mounted && Array.isArray(cats)) {
+          setCategories([...cats].sort((a, b) => a.displayOrder - b.displayOrder));
+        }
+      })
+      .catch(() => {
+        // Ignore category fetch failures in isolated tests
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [apiClient]);
+
   const handleSortChange = (newSort: StorefrontSortOption) => {
     setQueryState((prev) => ({ ...prev, sort: newSort, page: 1 }));
   };
 
-  const handleFilterChange = (newFilters: IStorefrontProductQuery) => {
+  const handleFilterChange = (newFilters: ExtendedFilterState) => {
     setQueryState(newFilters);
+  };
+
+  const handleClearAllFilters = () => {
+    setQueryState((prev) => ({
+      pincode: prev.pincode,
+      page: 1,
+      limit: prev.limit,
+      sort: prev.sort,
+    }));
   };
 
   const handlePageChange = (newPage: number) => {
@@ -125,6 +256,19 @@ export const ProductListingView: React.FC = () => {
   };
 
   const isSearchMode = searchQueryText.trim().length >= 2;
+  const activeFilterCount = useMemo(() => countActiveFilters(queryState), [queryState]);
+  const selectedBrands = useMemo(
+    () =>
+      queryState.brands && queryState.brands.length > 0
+        ? queryState.brands
+        : queryState.brand
+          ? queryState.brand
+              .split(',')
+              .map((b) => b.trim())
+              .filter(Boolean)
+          : [],
+    [queryState.brands, queryState.brand],
+  );
 
   // Synchronize active PLP filter/sort/page state with browser URL using replaceState
   useEffect(() => {
@@ -135,7 +279,7 @@ export const ProductListingView: React.FC = () => {
       params.set('q', searchQueryText.trim());
     }
     if (queryState.subcategory) params.set('subcategory', queryState.subcategory);
-    if (queryState.brand) params.set('brand', queryState.brand);
+    if (selectedBrands.length > 0) params.set('brand', selectedBrands.join(','));
     if (queryState.minPricePaise !== undefined)
       params.set('minPricePaise', String(queryState.minPricePaise));
     if (queryState.maxPricePaise !== undefined)
@@ -147,7 +291,22 @@ export const ProductListingView: React.FC = () => {
     const queryString = params.toString();
     const pathname = isSearchMode ? '/search' : '/products';
     window.history.replaceState(null, '', queryString ? `${pathname}?${queryString}` : pathname);
-  }, [queryState, isSearchMode, searchQueryText]);
+  }, [queryState, isSearchMode, searchQueryText, selectedBrands]);
+
+  const removeBrandFilter = (brandToRemove: string) => {
+    const remaining = selectedBrands.filter((b) => b !== brandToRemove);
+    setQueryState((prev) => {
+      const next: ExtendedFilterState = { ...prev, page: 1 };
+      if (remaining.length > 0) {
+        next.brands = remaining;
+        next.brand = remaining.join(',');
+      } else {
+        delete next.brands;
+        delete next.brand;
+      }
+      return next;
+    });
+  };
 
   const pageTitle = isSearchMode
     ? `Search Results for "${searchQueryText}"`
@@ -160,11 +319,7 @@ export const ProductListingView: React.FC = () => {
       {/* Unserviceable Warning Notice (Decision #50 / AC-DISCOV-25) */}
       {isServiceable === false && pincode && (
         <div className="thz-notice-banner warning" role="status">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--thz-warning-text, #b45309)', flexShrink: 0 }}>
-            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-            <line x1="12" y1="9" x2="12" y2="13" />
-            <line x1="12" y1="17" x2="12.01" y2="17" />
-          </svg>
+          <FiAlertTriangle size={20} aria-hidden="true" style={{ color: 'var(--thz-warning-text)', flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <strong>Delivery Not Available in Postal Code {pincode}</strong>
             <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>
@@ -184,7 +339,7 @@ export const ProductListingView: React.FC = () => {
       )}
 
       {/* Header & Breadcrumb Bar */}
-      <div style={{ marginBottom: '24px' }}>
+      <div className="thz-plp-header">
         <nav aria-label="Breadcrumb" className="thz-breadcrumb-nav">
           <button type="button" onClick={navigateToHome} className="thz-breadcrumb-btn">
             Home
@@ -199,29 +354,111 @@ export const ProductListingView: React.FC = () => {
           )}
         </nav>
 
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '16px',
-          }}
-        >
+        <div className="thz-plp-title-row">
           <div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--thz-text-primary)' }}>
-              {pageTitle}
-            </h1>
-            <p style={{ fontSize: '0.9rem', color: 'var(--thz-text-muted)', marginTop: '2px' }}>
-              Showing {pagination.total} active verified items
+            <h1 className="thz-plp-title">{pageTitle}</h1>
+            <p className="thz-plp-count" role="status" aria-live="polite">
+              Showing {pagination.total} {pagination.total === 1 ? 'item' : 'items'}
+              {activeFilterCount > 0 ? ` · ${activeFilterCount} filter${activeFilterCount === 1 ? '' : 's'} active` : ''}
             </p>
           </div>
 
-          <SortSelector
-            value={(queryState.sort as StorefrontSortOption) || 'featured'}
-            onChange={handleSortChange}
-          />
+          <div className="thz-plp-toolbar">
+            <button
+              type="button"
+              className="thz-mobile-filter-trigger"
+              onClick={() => setMobileFilterOpen(true)}
+              aria-label={`Open filters${activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ''}`}
+            >
+              <FiFilter size={16} aria-hidden="true" />
+              <span>Filters</span>
+              {activeFilterCount > 0 ? (
+                <span className="thz-filter-count-pill">{activeFilterCount}</span>
+              ) : null}
+            </button>
+
+            <SortSelector
+              value={(queryState.sort as StorefrontSortOption) || 'featured'}
+              onChange={handleSortChange}
+            />
+          </div>
         </div>
+
+        {/* Active Filter Chips */}
+        {activeFilterCount > 0 ? (
+          <div className="thz-active-filter-chips" aria-label="Active filters">
+            {selectedBrands.map((b) => (
+              <button
+                key={`chip-brand-${b}`}
+                type="button"
+                className="thz-active-filter-chip"
+                onClick={() => removeBrandFilter(b)}
+                aria-label={`Remove brand filter ${b}`}
+              >
+                <span>Brand: {b}</span>
+                <FiX size={13} aria-hidden="true" />
+              </button>
+            ))}
+            {queryState.category ? (
+              <button
+                type="button"
+                className="thz-active-filter-chip"
+                onClick={() =>
+                  setQueryState((prev) => {
+                    const next = { ...prev, page: 1 };
+                    delete next.category;
+                    return next;
+                  })
+                }
+                aria-label={`Remove category filter ${queryState.category}`}
+              >
+                <span>Category: {queryState.category}</span>
+                <FiX size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+            {queryState.minPricePaise !== undefined || queryState.maxPricePaise !== undefined ? (
+              <button
+                type="button"
+                className="thz-active-filter-chip"
+                onClick={() =>
+                  setQueryState((prev) => {
+                    const next = { ...prev, page: 1 };
+                    delete next.minPricePaise;
+                    delete next.maxPricePaise;
+                    return next;
+                  })
+                }
+                aria-label="Remove price range filter"
+              >
+                <span>
+                  Price: ₹{queryState.minPricePaise !== undefined ? queryState.minPricePaise / 100 : 0} –{' '}
+                  {queryState.maxPricePaise !== undefined ? `₹${queryState.maxPricePaise / 100}` : 'Any'}
+                </span>
+                <FiX size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+            {queryState.inStockOnly ? (
+              <button
+                type="button"
+                className="thz-active-filter-chip"
+                onClick={() =>
+                  setQueryState((prev) => {
+                    const next = { ...prev, page: 1 };
+                    delete next.inStockOnly;
+                    return next;
+                  })
+                }
+                aria-label="Remove in-stock filter"
+              >
+                <span>In-Stock Only</span>
+                <FiX size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button type="button" className="thz-link-btn" onClick={handleClearAllFilters}>
+              Clear All
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Responsive PLP Layout Stylesheet */}
@@ -240,14 +477,18 @@ export const ProductListingView: React.FC = () => {
         }
       `}</style>
 
-      {/* Grid Layout: Sidebar + Product Grid */}
+      {/* Grid Layout: Desktop Sidebar + Product Grid */}
       <div className="thz-plp-layout">
-        {/* Filter Sidebar */}
-        <FilterSidebar
-          filters={queryState}
-          onFilterChange={handleFilterChange}
-          availableBrands={availableBrands}
-        />
+        <div className="thz-plp-desktop-sidebar">
+          <FilterSidebar
+            filters={queryState}
+            onFilterChange={handleFilterChange}
+            availableBrands={availableBrands}
+            categories={categories}
+            mode={filterMode}
+            onModeChange={setFilterMode}
+          />
+        </div>
 
         {/* Content Area */}
         <section aria-labelledby="product-results-title">
@@ -261,7 +502,7 @@ export const ProductListingView: React.FC = () => {
 
           {!loading && !error && products.length === 0 && (
             <EmptyState
-              title={isSearchMode ? 'No matching materials found' : 'No materials in this category'}
+              title={isSearchMode ? 'No matching materials found' : 'No materials match your filters'}
               message={
                 isSearchMode
                   ? `Zero products matched "${searchQueryText}". Try adjusting your keywords or clearing filters.`
@@ -310,6 +551,49 @@ export const ProductListingView: React.FC = () => {
           )}
         </section>
       </div>
+
+      {/* Mobile Filter Bottom Sheet */}
+      <AnimatePresence>
+        {mobileFilterOpen ? (
+          <motion.div
+            className="thz-filter-sheet-backdrop"
+            role="presentation"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setMobileFilterOpen(false);
+              }
+            }}
+          >
+            <motion.div
+              className="thz-filter-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Filter materials"
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <FilterSidebar
+                filters={queryState}
+                onFilterChange={(next) => {
+                  handleFilterChange(next);
+                  setMobileFilterOpen(false);
+                }}
+                availableBrands={availableBrands}
+                categories={categories}
+                mode="apply"
+                onCancel={() => setMobileFilterOpen(false)}
+                isMobileDrawer
+              />
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 };

@@ -8,11 +8,35 @@
  * - Customer OTP Authentication actions (Sign In / Account / Sign Out)
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  FiCheckCircle,
+  FiChevronRight,
+  FiHome,
+  FiLogOut,
+  FiMapPin,
+  FiMenu,
+  FiPackage,
+  FiSearch,
+  FiShield,
+  FiShoppingBag,
+  FiUser,
+  FiX,
+} from 'react-icons/fi';
 import { useStorefront } from '../../context/StorefrontContext.js';
 import { useOptionalCart } from '../../context/CartContext.js';
 import { useOptionalAuthContext } from '../auth/AuthUiContext.js';
 import { formatDisplayPhone } from '../auth/auth-utils.js';
+import { ThemeToggle } from '../ui/ThemeToggle.js';
+
+const HEADER_CATEGORIES = [
+  { slug: 'structural-steel', label: 'Structural Steel' },
+  { slug: 'cement-concrete', label: 'Cement & Concrete' },
+  { slug: 'masonry-blocks', label: 'Masonry & Bricks' },
+  { slug: 'plumbing-sanitary', label: 'Plumbing & Sanitary' },
+  { slug: 'electrical', label: 'Electrical' },
+];
 
 export const Header: React.FC = () => {
   const {
@@ -24,11 +48,13 @@ export const Header: React.FC = () => {
     navigateToHome,
     navigateToSearch,
     navigateToPlp,
+    navigateToCategory,
     navigateToAccount,
     navigateToAddresses,
     navigateToOrders,
     navigateToCart,
     currentView,
+    plpFilters,
   } = useStorefront();
 
   const auth = useOptionalAuthContext();
@@ -36,21 +62,36 @@ export const Header: React.FC = () => {
   const cartItemCount = cartCtx?.cart ? cartCtx.cart.totalItemCount : null;
 
   const [searchInput, setSearchInput] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (searchInput.trim().length >= 2) {
       navigateToSearch(searchInput.trim());
+      setMobileMenuOpen(false);
     }
   };
 
   const handleSignInClick = () => {
+    setMobileMenuOpen(false);
     auth?.clearError();
     auth?.openAuthModal();
   };
 
   const handleLogoutClick = () => {
     if (!auth) return;
+    setMobileMenuOpen(false);
     void auth.logout();
   };
 
@@ -79,12 +120,18 @@ export const Header: React.FC = () => {
         <div className="thz-top-announcement-inner">
           <div className="thz-top-badge">
             <span className="thz-top-tag">TRADE DISPATCH</span>
-            <span>Hyperlocal Trade Materials Delivery Across Bengaluru</span>
+            <span>Direct-from-Hub Construction Materials Across Bengaluru</span>
           </div>
           <div className="thz-top-links">
-            <span className="thz-top-link-item">Weighbridge Slips Guaranteed</span>
+            <span className="thz-top-link-item">
+              <FiCheckCircle size={13} aria-hidden="true" />
+              <span>Weighbridge Slips Guaranteed</span>
+            </span>
             <span className="thz-top-divider" aria-hidden="true">·</span>
-            <span className="thz-top-link-item">Mill Test Certificates (MTC)</span>
+            <span className="thz-top-link-item">
+              <FiShield size={13} aria-hidden="true" />
+              <span>Mill Test Certificates (MTC)</span>
+            </span>
             <span className="thz-top-divider" aria-hidden="true">·</span>
             <span className="thz-top-link-item">Direct Jobsite Offloading</span>
           </div>
@@ -92,30 +139,31 @@ export const Header: React.FC = () => {
       </div>
 
       <div className="thz-header-content">
-        {/* Brand Logo */}
-        <button
-          type="button"
-          className="thz-logo"
-          onClick={navigateToHome}
-          aria-label="TheHomez Home"
-        >
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <div className="thz-header-brand-cluster">
+          <button
+            type="button"
+            className="thz-mobile-menu-trigger"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open navigation menu"
+            aria-expanded={mobileMenuOpen}
           >
-            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-            <polyline points="9 22 9 12 15 12 15 22" />
-          </svg>
-          <span>TheHomez</span>
-          <span className="thz-logo-badge">TRADE HUB</span>
-        </button>
+            <FiMenu size={20} aria-hidden="true" />
+          </button>
+
+          {/* Brand Logo */}
+          <button
+            type="button"
+            className="thz-logo"
+            onClick={navigateToHome}
+            aria-label="TheHomez Home"
+          >
+            <span className="thz-logo-mark" aria-hidden="true">
+              <FiHome size={18} />
+            </span>
+            <span>TheHomez</span>
+            <span className="thz-logo-badge">TRADE HUB</span>
+          </button>
+        </div>
 
         {/* Global Search Bar */}
         <form
@@ -125,10 +173,7 @@ export const Header: React.FC = () => {
           aria-label="Search catalog materials"
         >
           <span className="thz-search-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
+            <FiSearch size={17} />
           </span>
           <input
             type="search"
@@ -138,6 +183,16 @@ export const Header: React.FC = () => {
             onChange={(e) => setSearchInput(e.target.value)}
             aria-label="Search materials"
           />
+          {searchInput.length > 0 ? (
+            <button
+              type="button"
+              className="thz-search-clear-btn"
+              onClick={() => setSearchInput('')}
+              aria-label="Clear search"
+            >
+              <FiX size={16} aria-hidden="true" />
+            </button>
+          ) : null}
           <button
             type="submit"
             className="thz-search-button"
@@ -157,12 +212,63 @@ export const Header: React.FC = () => {
             onClick={openLocationModal}
             aria-label={`Delivery location: ${locationPillText}. Click to change.`}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-              <circle cx="12" cy="10" r="3" />
-            </svg>
+            <FiMapPin size={16} aria-hidden="true" />
             <span>{locationPillText}</span>
           </button>
+
+          <ThemeToggle />
+
+          {/* Customer Authentication Controls */}
+          {auth?.isAuthenticated && auth.user ? (
+            <div className="thz-auth-header-group" role="group" aria-label="Customer account">
+              {customerSegment === 'B2B' ? (
+                <span className="thz-segment-badge b2b" title="Verified B2B Contractor pricing">
+                  B2B
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="thz-account-pill"
+                onClick={navigateToAccount}
+                aria-label={`My Account (${formattedUserPhone})`}
+              >
+                <FiUser size={16} aria-hidden="true" />
+                <span>{formattedUserPhone}</span>
+              </button>
+              <button
+                type="button"
+                className="thz-account-pill thz-desktop-only-action"
+                onClick={navigateToOrders}
+                aria-label="Order History"
+                title="Orders"
+              >
+                <FiPackage size={15} aria-hidden="true" />
+                <span>Orders</span>
+              </button>
+              <button
+                type="button"
+                className="thz-logout-btn thz-desktop-only-action"
+                onClick={handleLogoutClick}
+                disabled={auth.isLoading}
+                aria-label="Sign out"
+                title="Sign Out"
+              >
+                <FiLogOut size={15} aria-hidden="true" />
+                <span>{auth.isLoading ? 'Signing out…' : 'Sign Out'}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="thz-auth-signin-btn"
+              onClick={handleSignInClick}
+              aria-label="Sign in with phone OTP"
+              aria-busy={auth?.isInitializing ?? false}
+            >
+              <FiUser size={16} aria-hidden="true" />
+              <span>Sign In</span>
+            </button>
+          )}
 
           {/* Shopping Cart Entry */}
           <button
@@ -181,78 +287,16 @@ export const Header: React.FC = () => {
                 : 'Shopping Cart'
             }
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="9" cy="21" r="1" />
-              <circle cx="20" cy="21" r="1" />
-              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-            </svg>
-            <span>Cart</span>
+            <FiShoppingBag size={18} aria-hidden="true" />
+            <span className="thz-cart-header-label">Cart</span>
             {cartItemCount !== null && cartItemCount > 0 ? (
               <span className="thz-cart-count-badge">{cartItemCount}</span>
             ) : null}
           </button>
-
-          {/* Customer Authentication Controls */}
-          {auth?.isAuthenticated && auth.user ? (
-            <div className="thz-auth-header-group" role="group" aria-label="Customer account">
-              {customerSegment === 'B2B' ? (
-                <span className="thz-segment-badge b2b" title="Verified B2B Contractor pricing">
-                  🏢 B2B
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className="thz-account-pill"
-                onClick={navigateToAccount}
-                aria-label={`My Account (${formattedUserPhone})`}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                  <circle cx="12" cy="7" r="4" />
-                </svg>
-                <span>{formattedUserPhone}</span>
-              </button>
-              <button
-                type="button"
-                className="thz-account-pill"
-                onClick={navigateToOrders}
-                aria-label="Order History"
-              >
-                <span>Orders</span>
-              </button>
-              <button
-                type="button"
-                className="thz-account-pill"
-                onClick={navigateToAddresses}
-                aria-label="Saved Delivery Addresses"
-              >
-                <span>Addresses</span>
-              </button>
-              <button
-                type="button"
-                className="thz-logout-btn"
-                onClick={handleLogoutClick}
-                disabled={auth.isLoading}
-                aria-label="Sign out"
-              >
-                {auth.isLoading ? 'Signing out…' : 'Sign Out'}
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="thz-auth-signin-btn"
-              onClick={handleSignInClick}
-              aria-label="Sign in with phone OTP"
-              aria-busy={auth?.isInitializing ?? false}
-            >
-              <span>Sign In</span>
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Navigation Links Bar */}
+      {/* Category & Storefront Navigation Bar */}
       <nav className="thz-nav-bar" aria-label="Storefront Navigation">
         <ul className="thz-nav-list">
           <li>
@@ -268,17 +312,28 @@ export const Header: React.FC = () => {
           <li>
             <button
               type="button"
-              className={`thz-nav-item ${currentView === 'plp' ? 'active' : ''}`}
+              className={`thz-nav-item ${currentView === 'plp' && !plpFilters.category && !plpFilters.inStockOnly ? 'active' : ''}`}
               onClick={() => navigateToPlp({})}
               aria-label="Browse All Materials"
             >
               All Materials
             </button>
           </li>
+          {HEADER_CATEGORIES.map((cat) => (
+            <li key={cat.slug}>
+              <button
+                type="button"
+                className={`thz-nav-item ${currentView === 'plp' && plpFilters.category === cat.slug ? 'active' : ''}`}
+                onClick={() => navigateToCategory(cat.slug)}
+              >
+                {cat.label}
+              </button>
+            </li>
+          ))}
           <li>
             <button
               type="button"
-              className="thz-nav-item"
+              className={`thz-nav-item ${currentView === 'plp' && plpFilters.inStockOnly ? 'active' : ''}`}
               onClick={() => navigateToPlp({ inStockOnly: true })}
               disabled={isServiceable !== true}
               aria-label="Browse In-Stock Materials"
@@ -293,6 +348,146 @@ export const Header: React.FC = () => {
           </li>
         </ul>
       </nav>
+
+      {/* Mobile Navigation Drawer */}
+      <AnimatePresence>
+        {mobileMenuOpen ? (
+          <motion.div
+            className="thz-mobile-drawer-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <motion.aside
+              className="thz-mobile-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Storefront Menu"
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="thz-mobile-drawer-header">
+                <span className="thz-mobile-drawer-title">TheHomez Menu</span>
+                <button
+                  type="button"
+                  className="thz-close-btn"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                >
+                  <FiX size={20} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="thz-mobile-drawer-body">
+                <button
+                  type="button"
+                  className="thz-mobile-drawer-location"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    openLocationModal();
+                  }}
+                >
+                  <FiMapPin size={16} aria-hidden="true" />
+                  <span>{locationPillText}</span>
+                  <FiChevronRight size={16} aria-hidden="true" />
+                </button>
+
+                <div className="thz-mobile-drawer-section">
+                  <p className="thz-mobile-drawer-label">Shop by Division</p>
+                  <button
+                    type="button"
+                    className="thz-mobile-drawer-link"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigateToPlp({});
+                    }}
+                  >
+                    <span>All Construction Materials</span>
+                    <FiChevronRight size={16} aria-hidden="true" />
+                  </button>
+                  {HEADER_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.slug}
+                      type="button"
+                      className="thz-mobile-drawer-link"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigateToCategory(cat.slug);
+                      }}
+                    >
+                      <span>{cat.label}</span>
+                      <FiChevronRight size={16} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+
+                <div className="thz-mobile-drawer-section">
+                  <p className="thz-mobile-drawer-label">Account</p>
+                  {auth?.isAuthenticated && auth.user ? (
+                    <>
+                      <button
+                        type="button"
+                        className="thz-mobile-drawer-link"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          navigateToAccount();
+                        }}
+                      >
+                        <span>My Profile ({formattedUserPhone})</span>
+                        <FiChevronRight size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="thz-mobile-drawer-link"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          navigateToOrders();
+                        }}
+                      >
+                        <span>Order History</span>
+                        <FiChevronRight size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="thz-mobile-drawer-link"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          navigateToAddresses();
+                        }}
+                      >
+                        <span>Saved Delivery Addresses</span>
+                        <FiChevronRight size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="thz-mobile-drawer-link danger"
+                        onClick={handleLogoutClick}
+                      >
+                        <span>Sign Out</span>
+                        <FiLogOut size={16} aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="thz-btn-primary"
+                      style={{ width: '100%' }}
+                      onClick={handleSignInClick}
+                    >
+                      Sign In with Phone OTP
+                    </button>
+                  )}
+                </div>
+              </div>
+            </motion.aside>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </header>
   );
 };

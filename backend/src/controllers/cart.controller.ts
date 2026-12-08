@@ -9,6 +9,8 @@ import {
   type IApiResponse,
   type ICartSummaryDto,
   type ICartValidationResultDto,
+  type IMigrateGuestCartRequestDto,
+  type IMigrateGuestCartResponseDto,
   type IUpdateCartItemQuantityRequestDto,
   type IUpdateCartLocationRequestDto,
   type IValidateCartRequestDto,
@@ -31,6 +33,7 @@ export class CartController {
     this.clearCart = this.clearCart.bind(this);
     this.validateCart = this.validateCart.bind(this);
     this.acknowledgePrices = this.acknowledgePrices.bind(this);
+    this.migrateGuestCart = this.migrateGuestCart.bind(this);
   }
 
   private resolveCartOwner(req: Request): CartOwnerIdentity {
@@ -261,6 +264,60 @@ export class CartController {
       const response: IApiResponse<ICartSummaryDto> = {
         success: true,
         data: summary,
+      };
+
+      res.status(200).json(response);
+    } catch (err) {
+      this.forwardError(req, next, err);
+    }
+  }
+
+  /**
+   * POST /api/v1/cart/migrate
+   *
+   * Authenticated CUSTOMER-only endpoint that atomically merges a guest cart
+   * (from `body.guestSessionToken` or `X-Cart-Session-Token` header) into the
+   * authenticated user's cart.
+   */
+  public async migrateGuestCart(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.customerFilter?.userId;
+      if (!req.user || !userId || req.user.userType !== UserType.CUSTOMER) {
+        throw new CartError(
+          'Access denied: customer identity is required for cart migration',
+          CART_ERROR_CODES.CUSTOMER_IDENTITY_REQUIRED,
+          403,
+        );
+      }
+
+      const body = (req.body || {}) as IMigrateGuestCartRequestDto;
+      const headerToken = req.headers[CART_SESSION_TOKEN_HEADER.toLowerCase()];
+      const rawToken =
+        body.guestSessionToken ??
+        (typeof headerToken === 'string' && headerToken.trim() !== '' ? headerToken.trim() : undefined);
+
+      if (!rawToken) {
+        throw new CartError(
+          `guestSessionToken or ${CART_SESSION_TOKEN_HEADER} header is required for cart migration`,
+          CART_ERROR_CODES.CART_TOKEN_REQUIRED,
+          400,
+        );
+      }
+
+      const parsed = guestCartTokenHeaderSchema.safeParse(rawToken);
+      if (!parsed.success) {
+        throw new CartError(
+          'guestSessionToken must be a valid UUID v4',
+          CART_ERROR_CODES.INVALID_CART_TOKEN,
+          400,
+        );
+      }
+
+      const result = await this.service.migrateGuestCart(userId, hashToken(parsed.data));
+
+      const response: IApiResponse<IMigrateGuestCartResponseDto> = {
+        success: true,
+        data: result,
       };
 
       res.status(200).json(response);

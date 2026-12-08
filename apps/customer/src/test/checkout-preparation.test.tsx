@@ -146,4 +146,65 @@ describe('CheckoutPreparationView', () => {
     resolvePrepare(json({ session, idempotentReplay: false }, 201));
     expect(await screen.findByText(/Checkout snapshot: Prepared/)).toBeInTheDocument();
   });
+
+  it('migrates a pending guest cart token before loading checkout items and supports inline address creation', async () => {
+    const guestUuid = '11111111-1111-4111-8111-111111111111';
+    window.localStorage.setItem('thehomez.customer.cartSessionToken', guestUuid);
+
+    let savedList: ICustomerAddressDto[] = [];
+    mocks.authorizedFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/cart/migrate') {
+        return json({ migrated: true, alreadyMigrated: false, cart: cart() });
+      }
+      if (path === '/cart') return json(cart());
+      if (path === '/customer/addresses' && (!init?.method || init.method === 'GET')) {
+        return json(savedList);
+      }
+      if (path === '/customer/addresses' && init?.method === 'POST') {
+        savedList = [address];
+        return json(address, 201);
+      }
+      throw new Error(`Unexpected ${init?.method ?? 'GET'} ${path}`);
+    });
+
+    render(<CheckoutPreparationView />);
+
+    expect(await screen.findByText('Portland Cement')).toBeInTheDocument();
+    expect(screen.getAllByText('₹500.00').length).toBeGreaterThan(0);
+    expect(screen.getByText('No saved delivery addresses are available.')).toBeInTheDocument();
+
+    const migrateCall = mocks.authorizedFetch.mock.calls.find((call) => call[0] === '/cart/migrate');
+    expect(migrateCall).toBeTruthy();
+    expect(JSON.parse(migrateCall?.[1]?.body as string)).toEqual({ guestSessionToken: guestUuid });
+
+    // Open inline AddressFormModal and submit a new address
+    const addButtons = screen.getAllByRole('button', { name: /Add Delivery Address/i });
+    fireEvent.click(addButtons[0]!);
+
+    fireEvent.change(screen.getByLabelText(/Address Label/i), { target: { value: 'Home' } });
+    fireEvent.change(screen.getByLabelText(/Recipient Name/i), { target: { value: 'A Customer' } });
+    fireEvent.change(screen.getByLabelText(/Recipient Phone/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByLabelText(/Street \/ Plot Address/i), { target: { value: '10 Market Road' } });
+    fireEvent.change(screen.getByLabelText(/City/i), { target: { value: 'Bengaluru' } });
+    fireEvent.change(screen.getByLabelText(/State/i), { target: { value: 'Karnataka' } });
+    fireEvent.change(screen.getByLabelText(/PIN Code/i), { target: { value: '560037' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Address/i }));
+
+    const radio = await screen.findByRole('radio', { name: /Home · A Customer/ });
+    expect(radio).toBeChecked();
+    window.localStorage.removeItem('thehomez.customer.cartSessionToken');
+  });
+
+  it('shows Browse Materials CTA when the checkout cart is empty', async () => {
+    mocks.authorizedFetch.mockImplementation(async (path: string) => {
+      if (path === '/cart') return json({ ...cart(), items: [], totalItemCount: 0, validItemCount: 0, materialSubtotalPaise: 0 });
+      if (path === '/customer/addresses') return json([address]);
+      throw new Error(`Unexpected ${path}`);
+    });
+    render(<CheckoutPreparationView />);
+    expect(await screen.findByText('Your cart is empty.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Browse Materials' }));
+    expect(mocks.navigateToUrl).toHaveBeenCalledWith('/products');
+  });
 });

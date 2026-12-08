@@ -11,6 +11,7 @@
  */
 
 import React, { useState } from 'react';
+import { FiArrowRight, FiCheck, FiShoppingBag, FiZap } from 'react-icons/fi';
 import type { IStorefrontProductCard } from '@thehomez/shared-types';
 import { formatPaiseToINR } from '@thehomez/shared-types';
 import { AvailabilityBadge } from './AvailabilityBadge.js';
@@ -30,6 +31,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     status: 'idle' | 'added' | 'error';
     message?: string;
   }>({ status: 'idle' });
+  const [isHovered, setIsHovered] = useState(false);
 
   const handleCardClick = () => {
     navigateToProduct(product.slug);
@@ -43,7 +45,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   };
 
   const hasPrimaryImage = product.images && product.images.length > 0;
-  const primaryImageUrl = hasPrimaryImage ? product.images[0] : null;
+  const secondaryImageUrl =
+    product.images && product.images.length > 1 ? product.images[1] : null;
+  const primaryImageUrl = hasPrimaryImage
+    ? isHovered && secondaryImageUrl
+      ? secondaryImageUrl
+      : product.images[0]
+    : null;
 
   const isExplicitlyOutOfStock =
     product.availability.availabilityUnknown === false && product.availability.isAvailable === false;
@@ -71,7 +79,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   };
 
   return (
-    <article className="thz-product-card">
+    <article
+      className="thz-product-card"
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+    >
       <div
         className="thz-card-main-trigger"
         onClick={handleCardClick}
@@ -140,8 +152,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
                   >
                     {product.variantCount} Options Available
                   </span>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--thz-text-muted)' }}>
-                    View Options →
+                  <span
+                    style={{
+                      fontSize: '0.75rem',
+                      color: 'var(--thz-text-muted)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <span>View Options</span>
+                    <FiArrowRight size={12} aria-hidden="true" />
                   </span>
                 </div>
               </div>
@@ -171,7 +192,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
                   <div
                     style={{
                       fontSize: '0.75rem',
-                      color: '#1e3a8a',
+                      color: 'var(--thz-info-text)',
                       fontWeight: 600,
                       marginTop: '2px',
                       display: 'flex',
@@ -179,9 +200,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
                       gap: '4px',
                     }}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                    </svg>
+                    <FiZap size={12} aria-hidden="true" />
                     Volume Discounts Available
                   </div>
                 )}
@@ -201,14 +220,20 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             disabled={isAddingThisCard}
             aria-busy={isAddingThisCard}
           >
-            {isAddingThisCard
-              ? 'Adding…'
-              : `Add ${product.unit.minOrderQuantity} ${product.unit.unitCode} to Cart`}
+            <FiShoppingBag size={15} aria-hidden="true" />
+            <span>
+              {isAddingThisCard
+                ? 'Adding…'
+                : `Add ${product.unit.minOrderQuantity} ${product.unit.unitCode} to Cart`}
+            </span>
           </button>
 
           {cardAddState.status === 'added' ? (
             <div className="thz-card-feedback success" role="status">
-              <span>Added</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <FiCheck size={14} aria-hidden="true" />
+                Added
+              </span>
               <button type="button" className="thz-link-btn" onClick={navigateToCart}>
                 View Cart
               </button>

@@ -13,7 +13,17 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import {
+  FiAlertTriangle,
+  FiArrowRight,
+  FiBarChart2,
+  FiCheck,
+  FiFileText,
+  FiShield,
+  FiTruck,
+} from 'react-icons/fi';
 import { useStorefront } from '../context/StorefrontContext.js';
+import { HeroCarousel } from '../components/home/HeroCarousel.js';
 import { CategoryRail } from '../components/catalog/CategoryRail.js';
 import { ProductCard } from '../components/catalog/ProductCard.js';
 import { LoadingSkeleton } from '../components/common/LoadingSkeleton.js';
@@ -75,7 +85,6 @@ export const HomeView: React.FC = () => {
     fetchFeatured();
   }, [pincode, apiClient]);
 
-  // Client-side category tab filtering for the featured collection
   const activeTab = FILTER_TABS.find((t) => t.id === activeTabId);
   const displayedProducts =
     activeTab && activeTab.keywords
@@ -91,7 +100,7 @@ export const HomeView: React.FC = () => {
       {/* Unserviceable Warning Notice (Decision #50 / AC-DISCOV-25) */}
       {isServiceable === false && pincode && (
         <div className="thz-notice-banner warning" role="status">
-          <span style={{ fontSize: '1.25rem' }}>⚠️</span>
+          <FiAlertTriangle size={20} aria-hidden="true" style={{ flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <strong>Delivery Not Available in Postal Code {pincode}</strong>
             <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>
@@ -110,130 +119,8 @@ export const HomeView: React.FC = () => {
         </div>
       )}
 
-      {/* Modern Hero Section & Architectural Dispatch Canvas */}
-      <section className="thz-hero-section" aria-labelledby="hero-title">
-        <div className="thz-hero-grid">
-          <div className="thz-hero-content">
-            <div className="thz-hero-status-pill">
-              <span className="thz-status-dot" aria-hidden="true" />
-              <span>Bengaluru Central Hub · Active Trade Fulfillment</span>
-            </div>
-            <h1 id="hero-title" className="thz-hero-title">
-              Primary Structural Steel, Cement & Aggregates.
-              <br />
-              <span className="thz-hero-title-highlight">Direct From Certified Regional Hubs.</span>
-            </h1>
-            <p className="thz-hero-subtitle">
-              Wholesale construction materials dispatched with computerized weighbridge slips,
-              mill test certificates (MTC), and direct-to-jobsite tipper offloading across Bengaluru.
-            </p>
-            <div className="thz-hero-actions">
-              <button
-                type="button"
-                className="thz-hero-btn-primary"
-                onClick={() => navigateToPlp({})}
-              >
-                <span>Browse Trade Catalogue</span>
-                <span aria-hidden="true">→</span>
-              </button>
-              <button type="button" className="thz-hero-btn-secondary" onClick={openLocationModal}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                  <circle cx="12" cy="10" r="3" />
-                </svg>
-                <span>{pincode ? `Delivery PIN: ${pincode}` : 'Verify Delivery PIN'}</span>
-              </button>
-            </div>
-            <div className="thz-hero-metrics">
-              <div className="thz-hero-metric-item">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <polyline points="14 2 14 8 20 8" />
-                  <line x1="16" y1="13" x2="8" y2="13" />
-                  <line x1="16" y1="17" x2="8" y2="17" />
-                  <polyline points="10 9 9 9 8 9" />
-                </svg>
-                <span><strong>100%</strong> Mill Test Certified (MTC)</span>
-              </div>
-              <div className="thz-hero-metric-item">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="6" x2="12" y2="12" />
-                  <line x1="12" y1="12" x2="16" y2="14" />
-                </svg>
-                <span><strong>Zero</strong> Weight Discrepancy</span>
-              </div>
-              <div className="thz-hero-metric-item">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="1" y="3" width="15" height="13" />
-                  <polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
-                  <circle cx="5.5" cy="18.5" r="2.5" />
-                  <circle cx="18.5" cy="18.5" r="2.5" />
-                </svg>
-                <span><strong>Site Crane & Tipper</strong> Dispatch</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Trade Hub Dispatch Staging Card */}
-          <div className="thz-hero-hub-card">
-            <div className="thz-hub-card-header">
-              <div className="thz-hub-title">
-                <span className="thz-hub-dot-indicator" aria-hidden="true" />
-                <span>Bengaluru Hub Spot Index</span>
-              </div>
-              <span className="thz-hub-status-tag">SPOT BENCHMARK</span>
-            </div>
-            <div className="thz-hub-rates-list">
-              <div className="thz-hub-rate-row">
-                <div>
-                  <span className="thz-rate-name">Tata Tiscon Fe 550D</span>
-                  <span className="thz-rate-spec">Primary TMT Rebar (12mm/16mm)</span>
-                </div>
-                <div>
-                  <span className="thz-rate-val">₹62.50</span>
-                  <span className="thz-rate-unit">per kg baseline</span>
-                </div>
-              </div>
-              <div className="thz-hub-rate-row">
-                <div>
-                  <span className="thz-rate-name">UltraTech Super Cement</span>
-                  <span className="thz-rate-spec">OPC 53 Grade Fresh Batch</span>
-                </div>
-                <div>
-                  <span className="thz-rate-val">₹385</span>
-                  <span className="thz-rate-unit">per 50kg bag</span>
-                </div>
-              </div>
-              <div className="thz-hub-rate-row">
-                <div>
-                  <span className="thz-rate-name">Supreme CPVC FlowGuard</span>
-                  <span className="thz-rate-spec">SDR 11 Class 1 Heavy Duty</span>
-                </div>
-                <div>
-                  <span className="thz-rate-val">₹420</span>
-                  <span className="thz-rate-unit">per 3m pipe</span>
-                </div>
-              </div>
-            </div>
-            <div className="thz-hub-card-footer">
-              <p className="thz-hub-footer-hint">
-                {pincode
-                  ? `Fulfillment verified for postal code ${pincode}`
-                  : 'Enter jobsite PIN to lock in local inventory and wholesale tiers'}
-              </p>
-              <button
-                type="button"
-                className="thz-btn-secondary"
-                onClick={openLocationModal}
-                style={{ width: '100%' }}
-              >
-                {pincode ? `Delivery PIN: ${pincode} (Change)` : 'Verify Delivery PIN'}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+      {/* Editorial Hero Carousel */}
+      <HeroCarousel />
 
       {/* Quality & Commercial Trust Pillars ("The TheHomez Standard") */}
       <section className="thz-trust-section" aria-labelledby="trust-section-title">
@@ -249,12 +136,7 @@ export const HomeView: React.FC = () => {
         <div className="thz-trust-grid">
           <div className="thz-trust-card">
             <div className="thz-trust-icon-box" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="16" y1="13" x2="8" y2="13" />
-                <line x1="16" y1="17" x2="8" y2="17" />
-              </svg>
+              <FiFileText size={22} />
             </div>
             <h3 className="thz-trust-card-title">Mill Test Certificates (MTC)</h3>
             <p className="thz-trust-card-desc">
@@ -264,11 +146,7 @@ export const HomeView: React.FC = () => {
           </div>
           <div className="thz-trust-card">
             <div className="thz-trust-icon-box" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="8" x2="12" y2="12" />
-                <line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
+              <FiShield size={22} />
             </div>
             <h3 className="thz-trust-card-title">Weighbridge Weight Slips</h3>
             <p className="thz-trust-card-desc">
@@ -278,11 +156,7 @@ export const HomeView: React.FC = () => {
           </div>
           <div className="thz-trust-card">
             <div className="thz-trust-icon-box" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="18" y1="20" x2="18" y2="10" />
-                <line x1="12" y1="20" x2="12" y2="4" />
-                <line x1="6" y1="20" x2="6" y2="14" />
-              </svg>
+              <FiBarChart2 size={22} />
             </div>
             <h3 className="thz-trust-card-title">Wholesale Volume Tiers</h3>
             <p className="thz-trust-card-desc">
@@ -292,12 +166,7 @@ export const HomeView: React.FC = () => {
           </div>
           <div className="thz-trust-card">
             <div className="thz-trust-icon-box" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="1" y="3" width="15" height="13" />
-                <polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
-                <circle cx="5.5" cy="18.5" r="2.5" />
-                <circle cx="18.5" cy="18.5" r="2.5" />
-              </svg>
+              <FiTruck size={22} />
             </div>
             <h3 className="thz-trust-card-title">Dedicated Site Logistics</h3>
             <p className="thz-trust-card-desc">
@@ -324,7 +193,8 @@ export const HomeView: React.FC = () => {
             </p>
           </div>
           <button type="button" className="thz-link-btn" onClick={() => navigateToPlp({})}>
-            View All ({featuredProducts.length}) →
+            <span>View All ({featuredProducts.length})</span>
+            <FiArrowRight size={15} aria-hidden="true" />
           </button>
         </div>
 
@@ -406,27 +276,19 @@ export const HomeView: React.FC = () => {
             </p>
             <div className="thz-b2b-features-grid">
               <div className="thz-b2b-feature-pill">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }}>
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
                 <span>Tier 1-3 Volume Price Discounts</span>
               </div>
               <div className="thz-b2b-feature-pill">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }}>
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
                 <span>100% GST ITC Invoicing</span>
               </div>
               <div className="thz-b2b-feature-pill">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }}>
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
                 <span>Direct Batch Mill Reports</span>
               </div>
               <div className="thz-b2b-feature-pill">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }}>
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
                 <span>Dedicated Dispatch Coordinator</span>
               </div>
             </div>
@@ -442,11 +304,7 @@ export const HomeView: React.FC = () => {
 
           <div className="thz-b2b-simulation-box">
             <div className="thz-b2b-box-title">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: '#38BDF8' }}>
-                <line x1="18" y1="20" x2="18" y2="10" />
-                <line x1="12" y1="20" x2="12" y2="4" />
-                <line x1="6" y1="20" x2="6" y2="14" />
-              </svg>
+              <FiBarChart2 size={18} aria-hidden="true" style={{ color: '#38BDF8' }} />
               <span>Volume Tier Economics</span>
             </div>
             <p style={{ fontSize: '0.85rem', color: '#cbd5e1' }}>

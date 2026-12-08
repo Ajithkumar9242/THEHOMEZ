@@ -6,23 +6,31 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import {
+  FiArrowRight,
+  FiBox,
+  FiDroplet,
+  FiLayers,
+  FiTool,
+  FiZap,
+} from 'react-icons/fi';
 import type { ICategoryTreeItem } from '@thehomez/shared-types';
 import { useStorefront } from '../../context/StorefrontContext.js';
 
 const getCategoryIcon = (slug: string) => {
   switch (slug) {
     case 'structural-steel':
-      return '🔩';
+      return <FiTool size={22} />;
     case 'cement-concrete':
-      return '🧱';
+      return <FiLayers size={22} />;
     case 'plumbing-sanitary':
     case 'plumbing':
-      return '🚰';
+      return <FiDroplet size={22} />;
     case 'electrical':
     case 'electrical-lighting':
-      return '⚡';
+      return <FiZap size={22} />;
     default:
-      return '🏗️';
+      return <FiBox size={22} />;
   }
 };
 
@@ -61,7 +69,6 @@ export const CategoryRail: React.FC = () => {
         setLoading(true);
         const data = await apiClient.getCategories();
         if (isMounted) {
-          // Sort by displayOrder
           const sorted = [...data].sort((a, b) => a.displayOrder - b.displayOrder);
           setCategories(sorted);
         }
@@ -83,7 +90,7 @@ export const CategoryRail: React.FC = () => {
   if (loading) {
     return (
       <div style={{ margin: '32px 0' }}>
-        <h2 style={{ fontSize: '1.25rem', fontWeight: 600, marginBottom: '16px' }}>
+        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '16px' }}>
           Explore Building Materials
         </h2>
         <div className="thz-cat-grid">
@@ -91,7 +98,7 @@ export const CategoryRail: React.FC = () => {
             <div
               key={i}
               className="thz-skeleton-card"
-              style={{ height: '140px', borderRadius: '8px' }}
+              style={{ height: '148px', borderRadius: '12px' }}
             />
           ))}
         </div>
@@ -107,7 +114,7 @@ export const CategoryRail: React.FC = () => {
     <section className="thz-category-rail-section" aria-labelledby="cat-rail-title">
       <div className="thz-category-rail-header">
         <div>
-          <span className="thz-section-eyebrow">Trade Taxonomy</span>
+          <span className="thz-section-eyebrow">Shop by Category</span>
           <h2 id="cat-rail-title" className="thz-section-title">
             Explore Building Materials
           </h2>
@@ -148,9 +155,7 @@ export const CategoryRail: React.FC = () => {
             </div>
             <div className="thz-cat-card-footer">
               <span>Browse Category</span>
-              <span className="thz-cat-arrow" aria-hidden="true">
-                →
-              </span>
+              <FiArrowRight className="thz-cat-arrow" size={15} aria-hidden="true" />
             </div>
           </button>
         ))}

@@ -28,6 +28,7 @@ import {
   type IApiResponse,
   type ICartSummaryDto,
   type ICartValidationResultDto,
+  type IMigrateGuestCartResponseDto,
   type IUpdateCartItemQuantityRequestDto,
   type IUpdateCartLocationRequestDto,
   type IValidateCartRequestDto,
@@ -275,6 +276,17 @@ export class CartClient {
     return this.request<ICartSummaryDto>('/acknowledge-prices', {
       method: 'POST',
       body,
+    });
+  }
+
+  /**
+   * Atomically migrates a guest cart into the authenticated customer's cart.
+   * POST /api/v1/cart/migrate
+   */
+  public async migrateGuestCart(guestSessionToken: string): Promise<IMigrateGuestCartResponseDto> {
+    return this.request<IMigrateGuestCartResponseDto>('/migrate', {
+      method: 'POST',
+      body: { guestSessionToken },
     });
   }
 }
