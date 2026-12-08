@@ -57,6 +57,9 @@ export const APPROVED_AUDIT_ACTIONS: readonly AuditAction[] = [
   'PRODUCT_PUBLICATION_SCHEDULE_UPDATED',
   'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED',
   'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED',
+  // Notification Template Governance (FR-NOTIF-003 / FR-ADM-008)
+  'NOTIFICATION_TEMPLATE_CREATED',
+  'NOTIFICATION_TEMPLATE_UPDATED',
 ] as const;
 
 export const APPROVED_ENTITY_TYPES: readonly AuditEntityType[] = [
@@ -70,6 +73,7 @@ export const APPROVED_ENTITY_TYPES: readonly AuditEntityType[] = [
   'SERVICE_AREA',
   'SYSTEM_STORAGE',
   'PRODUCT',
+  'NOTIFICATION_TEMPLATE',
 ] as const;
 
 export const APPROVED_ACTOR_TYPES: readonly AuditActorType[] = [

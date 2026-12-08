@@ -265,6 +265,7 @@ export class UnitService {
             'Cannot deactivate unit that is currently in use by active or published products or variants',
             'UNIT_IN_USE_BY_ACTIVE_PRODUCTS',
             400,
+            { activeProducts, activeVariants },
           );
         }
         unit.isActive = false;

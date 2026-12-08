@@ -3,7 +3,13 @@ import { UserType, type PermissionCode } from '@thehomez/shared-types';
 import { Alert, Result, Spin } from 'antd';
 import { useAuth } from '../providers/AuthProvider.js';
 
-export function ProtectedRoute({ permission }: { permission?: PermissionCode }) {
+export function ProtectedRoute({
+  permission,
+  anyPermissions,
+}: {
+  permission?: PermissionCode;
+  anyPermissions?: PermissionCode[];
+}) {
   const { user, status } = useAuth();
   const location = useLocation();
   if (status === 'loading')
@@ -16,7 +22,12 @@ export function ProtectedRoute({ permission }: { permission?: PermissionCode }) 
     return <Navigate to="/sign-in" replace state={{ from: location.pathname }} />;
   if (user.userType !== UserType.STAFF) return <Navigate to="/sign-in" replace />;
   const isSuperAdmin = user.roles?.includes('SUPER_ADMIN');
-  if (permission && !isSuperAdmin && !user.permissions.includes(permission)) {
+  const hasSingle = !permission || user.permissions.includes(permission);
+  const hasAny =
+    !anyPermissions ||
+    anyPermissions.length === 0 ||
+    anyPermissions.some((code) => user.permissions.includes(code));
+  if (!isSuperAdmin && (!hasSingle || !hasAny)) {
     return (
       <Result
         status="403"

@@ -22,3 +22,7 @@ Object.defineProperty(window, 'matchMedia', {
   writable: true,
   value: mockMatchMedia,
 });
+
+const originalGetComputedStyle = window.getComputedStyle.bind(window);
+window.getComputedStyle = (elt: Element, pseudoElt?: string | null) =>
+  originalGetComputedStyle(elt, pseudoElt ? undefined : null);

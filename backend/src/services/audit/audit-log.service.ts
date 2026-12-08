@@ -13,6 +13,9 @@ import {
   type IAuditTarget,
   type AuditFieldChange,
   type IAuditProvenance,
+  type IAuditLogQuery,
+  type IAuditLogListResult,
+  type AuditLogEntryDTO,
 } from '@thehomez/shared-types';
 import {
   sanitizeAuditMetadata,
@@ -90,6 +93,9 @@ export const ACTION_ENTITY_COMPATIBILITY: Record<AuditAction, readonly AuditEnti
   PRODUCT_PUBLICATION_SCHEDULE_UPDATED: ['PRODUCT'],
   PRODUCT_PUBLICATION_SCHEDULE_CANCELLED: ['PRODUCT'],
   PRODUCT_SCHEDULED_PUBLICATION_COMPLETED: ['PRODUCT'],
+  // Notification Template Governance
+  NOTIFICATION_TEMPLATE_CREATED: ['NOTIFICATION_TEMPLATE'],
+  NOTIFICATION_TEMPLATE_UPDATED: ['NOTIFICATION_TEMPLATE'],
 };
 
 export interface RecordAuditEventInput {
@@ -251,5 +257,109 @@ export class AuditLogService {
     }
 
     return auditDoc;
+  }
+
+  public static toDto(doc: IAuditLogDocument): AuditLogEntryDTO {
+    return {
+      id: doc._id.toString(),
+      timestamp: doc.timestamp.toISOString(),
+      action: doc.action,
+      actor: {
+        id: doc.actor.id ?? null,
+        type: doc.actor.type,
+        role: doc.actor.role,
+        email: doc.actor.email ?? null,
+        name: doc.actor.name ?? null,
+      },
+      target: {
+        entityType: doc.target.entityType,
+        entityId: doc.target.entityId ?? null,
+        parentEntityType: doc.target.parentEntityType,
+        parentEntityId: doc.target.parentEntityId ?? null,
+        label: doc.target.label,
+      },
+      reason: doc.reason,
+      changes: doc.changes?.map((c) => ({
+        field: c.field,
+        oldValue: c.oldValue,
+        newValue: c.newValue,
+      })),
+      metadata: doc.metadata
+        ? {
+            ipAddress: doc.metadata.ipAddress ?? null,
+            userAgent: doc.metadata.userAgent ?? null,
+            correlationId: doc.metadata.correlationId ?? null,
+            channel: doc.metadata.channel ?? null,
+          }
+        : undefined,
+      source: doc.source ? { collection: doc.source.collection, id: doc.source.id } : undefined,
+      createdAt: (doc.createdAt ?? doc.timestamp).toISOString(),
+    };
+  }
+
+  /**
+   * Searches and paginates immutable audit log records (FR-SET-004).
+   */
+  public static async queryAuditLogs(query: IAuditLogQuery): Promise<IAuditLogListResult> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.max(1, Math.min(100, Number(query.limit ?? 25)));
+    const skip = (page - 1) * limit;
+    const sortDir = query.sortOrder === 'asc' ? 1 : -1;
+
+    const filter: Record<string, unknown> = {};
+    if (query.action) filter.action = query.action;
+    if (query.entityType) filter['target.entityType'] = query.entityType;
+    if (query.entityId) filter['target.entityId'] = query.entityId.trim();
+    if (query.actorType) filter['actor.type'] = query.actorType;
+    if (query.actorId) filter['actor.id'] = query.actorId.trim();
+
+    if (query.startDate || query.endDate) {
+      const range: Record<string, Date> = {};
+      if (query.startDate) {
+        const start = new Date(query.startDate);
+        if (Number.isNaN(start.getTime())) {
+          throw new AuditServiceError('Invalid startDate filter', 'INVALID_DATE_FILTER', 400);
+        }
+        range.$gte = start;
+      }
+      if (query.endDate) {
+        const end = new Date(query.endDate);
+        if (Number.isNaN(end.getTime())) {
+          throw new AuditServiceError('Invalid endDate filter', 'INVALID_DATE_FILTER', 400);
+        }
+        range.$lte = end;
+      }
+      filter.timestamp = range;
+    }
+
+    if (query.search && query.search.trim().length > 0) {
+      const escaped = query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = { $regex: escaped, $options: 'i' };
+      filter.$or = [
+        { action: regex },
+        { 'actor.email': regex },
+        { 'actor.name': regex },
+        { 'actor.id': regex },
+        { 'target.label': regex },
+        { 'target.entityId': regex },
+        { reason: regex },
+      ];
+    }
+
+    const [docs, total] = await Promise.all([
+      AuditLogModel.find(filter)
+        .sort({ timestamp: sortDir, _id: sortDir })
+        .skip(skip)
+        .limit(limit),
+      AuditLogModel.countDocuments(filter),
+    ]);
+
+    return {
+      items: docs.map((d) => AuditLogService.toDto(d)),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
   }
 }

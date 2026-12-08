@@ -29,6 +29,9 @@ import { createAdminDashboardRouter } from './routes/admin-dashboard.routes.js';
 import { uploadRouter } from './routes/upload.routes.js';
 import { adminStorageRouter } from './routes/admin-storage.routes.js';
 import { createAdminOrderRouter } from './routes/admin-order.routes.js';
+import { createAdminSettingsRouter } from './routes/admin-settings.routes.js';
+import { createAdminNotificationsRouter } from './routes/admin-notifications.routes.js';
+import { createAdminReportsRouter } from './routes/admin-reports.routes.js';
 
 /**
  * Creates and configures the Express application.
@@ -111,6 +114,9 @@ export function createApp(): Application {
   app.use(`${config.apiPrefix}/admin/uploads`, uploadRouter);
   app.use(`${config.apiPrefix}/admin/storage`, adminStorageRouter);
   app.use(`${config.apiPrefix}/admin/orders`, createAdminOrderRouter());
+  app.use(`${config.apiPrefix}/admin/settings`, createAdminSettingsRouter());
+  app.use(`${config.apiPrefix}/admin/notifications`, createAdminNotificationsRouter());
+  app.use(`${config.apiPrefix}/admin/reports`, createAdminReportsRouter());
 
   // Consumer Storefront Discovery & Browsing
   app.use(`${config.apiPrefix}/storefront`, storefrontRouter);

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, Typography, Space, Tag, Tooltip, Skeleton } from 'antd';
 import {
   InfoCircleOutlined,
@@ -13,6 +14,8 @@ interface KpiCardProps {
   loading?: boolean;
   icon?: React.ReactNode;
   formatAsCurrency?: boolean;
+  suffix?: string;
+  to?: string;
 }
 
 export const KpiCard: React.FC<KpiCardProps> = ({
@@ -20,7 +23,11 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   loading = false,
   icon,
   formatAsCurrency = false,
+  suffix = '',
+  to,
 }) => {
+  const navigate = useNavigate();
+
   if (loading || !metric) {
     return (
       <Card
@@ -62,7 +69,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
     changePercentage,
   } = metric;
 
-  // Format value display
+  // Format value display — distinguish unavailable/null from genuine 0
   let displayValue: string = '0';
   if (!isAvailable) {
     displayValue = 'Restricted';
@@ -70,6 +77,8 @@ export const KpiCard: React.FC<KpiCardProps> = ({
     displayValue = 'TBD';
   } else if (status === 'deferred') {
     displayValue = 'Deferred';
+  } else if (value === null || value === undefined) {
+    displayValue = 'Unavailable';
   } else if (typeof value === 'number') {
     if (formatAsCurrency) {
       displayValue = new Intl.NumberFormat('en-IN', {
@@ -78,10 +87,10 @@ export const KpiCard: React.FC<KpiCardProps> = ({
         maximumFractionDigits: 0,
       }).format(value / 100);
     } else {
-      displayValue = new Intl.NumberFormat('en-IN').format(value);
+      displayValue = `${new Intl.NumberFormat('en-IN').format(value)}${suffix}`;
     }
-  } else if (value !== null && value !== undefined) {
-    displayValue = String(value);
+  } else {
+    displayValue = `${String(value)}${suffix}`;
   }
 
   // Status tag styling
@@ -91,6 +100,9 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   if (!isAvailable) {
     tagColor = 'warning';
     tagText = 'Role Restricted';
+  } else if (status === 'active' && (value === null || value === undefined)) {
+    tagColor = 'default';
+    tagText = 'No Data';
   } else if (status === 'active') {
     tagColor = 'success';
     tagText = 'Live';
@@ -136,13 +148,28 @@ export const KpiCard: React.FC<KpiCardProps> = ({
     </div>
   );
 
+  const isNavigable = Boolean(to && isAvailable);
+
   return (
     <Card
       className="thz-modern-card"
       variant="outlined"
+      hoverable={isNavigable}
       tabIndex={0}
-      role="region"
+      role={isNavigable ? 'link' : 'region'}
       aria-label={`${label}: ${displayValue}`}
+      style={isNavigable ? { cursor: 'pointer' } : undefined}
+      onClick={isNavigable && to ? () => navigate(to) : undefined}
+      onKeyDown={
+        isNavigable && to
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate(to);
+              }
+            }
+          : undefined
+      }
       styles={{ body: { padding: '20px 22px' } }}
     >
       <div

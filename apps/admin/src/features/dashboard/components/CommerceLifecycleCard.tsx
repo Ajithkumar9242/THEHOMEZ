@@ -1,6 +1,6 @@
 import React from 'react';
 import { Card, Typography, Space, Steps, Tag, Alert } from 'antd';
-import { ShoppingCartOutlined, CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { ShoppingCartOutlined, CheckCircleOutlined } from '@ant-design/icons';
 
 export const CommerceLifecycleCard: React.FC = () => {
   return (
@@ -43,7 +43,7 @@ export const CommerceLifecycleCard: React.FC = () => {
       <Steps
         direction="vertical"
         size="small"
-        current={1}
+        current={2}
         items={[
           {
             title: (
@@ -72,22 +72,22 @@ export const CommerceLifecycleCard: React.FC = () => {
             title: (
               <Space size={8}>
                 <Typography.Text strong style={{ fontSize: 13, color: '#0f172a' }}>
-                  Milestone 5B.5 — Order Placement & Fulfilment Allocation
+                  Milestone 5B.5 — Order Placement, Fulfilment &amp; Operational Reports
                 </Typography.Text>
                 <Tag
                   bordered={false}
-                  color="processing"
-                  icon={<ClockCircleOutlined aria-hidden="true" />}
+                  color="success"
+                  icon={<CheckCircleOutlined aria-hidden="true" />}
                   style={{ borderRadius: 4, fontWeight: 600 }}
                 >
-                  Next Milestone
+                  Active
                 </Tag>
               </Space>
             ),
             description: (
               <Typography.Text type="secondary" style={{ fontSize: 12, color: '#64748b' }}>
-                Parent Order and FulfilmentUnit state machines pending business decision
-                ratification (Decisions #4, #6, #7).
+                Live Parent Order &amp; FulfilmentUnit state tracking, operational exceptions, and
+                IST-stamped CSV reporting.
               </Typography.Text>
             ),
           },

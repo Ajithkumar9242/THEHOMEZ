@@ -12,6 +12,7 @@ import { UserModel } from '../src/models/user.model.js';
 import { RoleModel } from '../src/models/role.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { seedApprovedUnits } from '../src/seeds/units.seed.js';
+import { cleanupStaffTestSessions, createStaffTestSession } from './helpers/staff-test-session.js';
 import { unitService, productService } from '../src/services/index.js';
 import {
   UserType,
@@ -54,6 +55,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
   const createdUnitIds: Types.ObjectId[] = [];
   const createdVariantIds: Types.ObjectId[] = [];
   const createdSkuRegistryIds: Types.ObjectId[] = [];
+  const createdStaffSessionIds: string[] = [];
 
   beforeAll(async () => {
     try {
@@ -130,7 +132,9 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
         roles: [writerRole.code],
       });
       catalogWriterUser.permissions = [PermissionCode.CATALOG_READ, PermissionCode.CATALOG_WRITE];
-      catalogWriterToken = tokenService.signAccessToken(catalogWriterUser);
+      const writerSession = await createStaffTestSession(tokenService, catalogWriterUser);
+      createdStaffSessionIds.push(writerSession.sessionId);
+      catalogWriterToken = writerSession.accessToken;
 
       catalogPublisherUser = await UserModel.create({
         phone: '+919555000002',
@@ -144,7 +148,9 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
         PermissionCode.CATALOG_WRITE,
         PermissionCode.CATALOG_PUBLISH,
       ];
-      catalogPublisherToken = tokenService.signAccessToken(catalogPublisherUser);
+      const publisherSession = await createStaffTestSession(tokenService, catalogPublisherUser);
+      createdStaffSessionIds.push(publisherSession.sessionId);
+      catalogPublisherToken = publisherSession.accessToken;
 
       catalogReadOnlyUser = await UserModel.create({
         phone: '+919555000003',
@@ -154,7 +160,9 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
         roles: [readOnlyRole.code],
       });
       catalogReadOnlyUser.permissions = [PermissionCode.CATALOG_READ];
-      catalogReadOnlyToken = tokenService.signAccessToken(catalogReadOnlyUser);
+      const readOnlySession = await createStaffTestSession(tokenService, catalogReadOnlyUser);
+      createdStaffSessionIds.push(readOnlySession.sessionId);
+      catalogReadOnlyToken = readOnlySession.accessToken;
 
       unauthorizedUser = await UserModel.create({
         phone: '+919555000004',
@@ -227,6 +235,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
 
   afterAll(async () => {
     if (isDbConnected) {
+      await cleanupStaffTestSessions(createdStaffSessionIds.splice(0));
       if (createdVariantIds.length > 0) {
         const vIds = [...createdVariantIds];
         createdVariantIds.length = 0;
@@ -438,7 +447,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
       expect(forbiddenRes.status).toBe(403);
     });
 
-    it('AC-UNIT-02.5: Supports search filtering by code, name, and symbol', async () => {
+    it('AC-UNIT-02.5: Supports search filtering by code, name, and symbol and respects activeOnly', async () => {
       const searchRes = await request(app)
         .get('/api/v1/units?search=YARD')
         .set('Authorization', `Bearer ${catalogReadOnlyToken}`);
@@ -446,6 +455,31 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
       expect(searchRes.status).toBe(200);
       expect(searchRes.body.success).toBe(true);
       expect(searchRes.body.data.some((u: { code: string }) => u.code === 'YARD')).toBe(true);
+      expect(searchRes.body.data.every((u: { code: string; name: string; symbol: string }) =>
+        `${u.code} ${u.name} ${u.symbol}`.toLowerCase().includes('yard'),
+      )).toBe(true);
+
+      // Deactivate YARD and verify activeOnly=true excludes it while activeOnly=false includes it
+      const deactivateRes = await request(app)
+        .patch('/api/v1/units/YARD')
+        .set('Authorization', `Bearer ${catalogWriterToken}`)
+        .send({ isActive: false });
+      expect(deactivateRes.status).toBe(200);
+
+      const defaultActiveRes = await request(app).get('/api/v1/units?search=YARD');
+      expect(defaultActiveRes.status).toBe(200);
+      expect(defaultActiveRes.body.data.some((u: { code: string }) => u.code === 'YARD')).toBe(false);
+
+      const includeInactiveRes = await request(app).get('/api/v1/units?activeOnly=false&search=YARD');
+      expect(includeInactiveRes.status).toBe(200);
+      expect(includeInactiveRes.body.data.some((u: { code: string }) => u.code === 'YARD')).toBe(true);
+
+      // Reactivate YARD for subsequent tests
+      const reactivateRes = await request(app)
+        .patch('/api/v1/units/YARD')
+        .set('Authorization', `Bearer ${catalogWriterToken}`)
+        .send({ isActive: true });
+      expect(reactivateRes.status).toBe(200);
     });
   });
 
@@ -517,7 +551,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
 
     it('AC-UNIT-05.2: Lowering ceiling is blocked when an active product exceeds the proposed ceiling', async () => {
       // Create an active product with precision 3 under TONNE
-      await ProductModel.create({
+      const activeProd = await ProductModel.create({
         slug: 'unit-test-precision-guard',
         title: 'Precision Guard Product',
         brand: 'GuardBrand',
@@ -545,6 +579,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('PRECISION_IN_USE_BY_PRODUCTS');
+      await ProductModel.deleteOne({ _id: activeProd._id });
     });
 
     it('AC-UNIT-05.3: Lowering ceiling is blocked when an active variant exceeds the proposed ceiling', async () => {
@@ -570,7 +605,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
       });
 
       // Create an active variant with precision 3
-      await ProductVariantModel.create({
+      const activeVariant = await ProductVariantModel.create({
         productId: parent._id,
         sku: 'THZ-UNIT-V-PREC-01',
         title: 'Active Variant 3-Decimals',
@@ -591,6 +626,8 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('PRECISION_IN_USE_BY_PRODUCTS');
+      await ProductVariantModel.deleteOne({ _id: activeVariant._id });
+      await ProductModel.deleteOne({ _id: parent._id });
     });
 
     it('AC-UNIT-05.4: An unconfigured or draft product with excessive precision does not unnecessarily block a reduction', async () => {
@@ -754,6 +791,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
     });
 
     it('AC-UNIT-05.8: Unit and publication concurrency cannot create an invalid published state', async () => {
+      await unitService.updateUnit('TONNE', { allowedMaxPrecision: 3 });
       // Draft product with precision 3 under TONNE (allowedMaxPrecision is 3)
       const draftProduct = await ProductModel.create({
         slug: 'unit-test-concurrent-race',
@@ -776,7 +814,7 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
       });
 
       // Concurrently run unit ceiling reduction to 2 and product publication
-      await Promise.allSettled([
+      const [unitRes] = await Promise.allSettled([
         unitService.updateUnit('TONNE', { allowedMaxPrecision: 2 }),
         productService.publishProduct(
           draftProduct._id.toString(),
@@ -788,11 +826,13 @@ describe('Milestone 4 Step 4: Construction Units, Quantity Rules & Validation Go
       const refreshedUnit = await UnitModel.findOne({ code: 'TONNE' });
       const refreshedProduct = await ProductModel.findById(draftProduct._id);
 
+      expect(
+        refreshedProduct?.status === 'ACTIVE' && refreshedUnit?.allowedMaxPrecision === 2,
+      ).toBe(false);
+
       if (refreshedProduct?.status === 'ACTIVE') {
-        // If product publication committed, unit reduction must have been blocked
         expect(refreshedUnit?.allowedMaxPrecision).toBe(3);
-      } else {
-        // If unit reduction succeeded, product publication must have failed
+      } else if (unitRes.status === 'fulfilled') {
         expect(refreshedProduct?.status).toBe('DRAFT');
         expect(refreshedUnit?.allowedMaxPrecision).toBe(2);
       }

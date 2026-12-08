@@ -52,7 +52,7 @@ export interface IAdminDashboardSummaryDto {
   };
   fulfilment: {
     activePartners: IKpiMetric<number>;
-    fulfilmentRate: IKpiMetric<number>;
+    fulfilmentRate: IKpiMetric<number | null>;
   };
   settlements: {
     outstandingSettlementPaise: IKpiMetric<MoneyPaise>;

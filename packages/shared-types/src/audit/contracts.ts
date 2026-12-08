@@ -59,7 +59,10 @@ export type AuditAction =
   | 'PRODUCT_PUBLICATION_SCHEDULED'
   | 'PRODUCT_PUBLICATION_SCHEDULE_UPDATED'
   | 'PRODUCT_PUBLICATION_SCHEDULE_CANCELLED'
-  | 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED';
+  | 'PRODUCT_SCHEDULED_PUBLICATION_COMPLETED'
+  // Notification Template Governance (FR-NOTIF-003 / FR-ADM-008)
+  | 'NOTIFICATION_TEMPLATE_CREATED'
+  | 'NOTIFICATION_TEMPLATE_UPDATED';
 
 /**
  * Entity domain classifications participating in the centralized audit ledger.
@@ -74,7 +77,8 @@ export type AuditEntityType =
   | 'PARTNER_AVAILABILITY'
   | 'SERVICE_AREA'
   | 'SYSTEM_STORAGE'
-  | 'PRODUCT';
+  | 'PRODUCT'
+  | 'NOTIFICATION_TEMPLATE';
 
 /**
  * Actor classifications distinguishing human staff, external partners, customers, and autonomous system tasks.
@@ -236,4 +240,33 @@ export interface IAuditLogQuery {
   search?: string;
   sortBy?: 'timestamp';
   sortOrder?: 'asc' | 'desc';
+}
+
+export interface IAuditLogListResult {
+  items: AuditLogEntryDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface IPendingBusinessDecisionItem {
+  decisionId: number;
+  title: string;
+  status: 'PROPOSED' | 'TBD';
+  owner: string;
+  blockedScope: string;
+}
+
+export interface IPlatformSettingsOverview {
+  runtime: {
+    environment: string;
+    schedulingTimezone: string;
+    maxQuantityPrecision: number;
+    otpProvider: string;
+    storageProvider: string;
+    rateLimitWindowMs: number;
+    rateLimitMaxRequests: number;
+  };
+  pendingDecisions: IPendingBusinessDecisionItem[];
 }

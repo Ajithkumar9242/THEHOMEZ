@@ -112,12 +112,12 @@ export const updateUnitSchema = z
     code: z.string().optional(),
     classification: z.string().optional(),
     isDiscrete: z.boolean().optional(),
-    name: z.string().trim().min(1).max(100).optional(),
-    symbol: z.string().trim().min(1).max(20).optional(),
+    name: z.string().trim().min(1).max(MAX_UNIT_NAME_LENGTH).optional(),
+    symbol: z.string().trim().min(1).max(10).optional(),
     singularLabel: z.string().trim().min(1).max(50).optional(),
     pluralLabel: z.string().trim().min(1).max(50).optional(),
-    description: z.string().trim().max(500).optional(),
-    allowedMaxPrecision: z.number().int().min(0).max(3).optional(),
+    description: z.string().trim().max(MAX_UNIT_DESCRIPTION_LENGTH).optional(),
+    allowedMaxPrecision: z.number().int().min(0).max(MAX_ALLOWED_QUANTITY_PRECISION).optional(),
     isActive: z.boolean().optional(),
   })
   .strict();

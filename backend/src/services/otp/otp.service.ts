@@ -5,6 +5,7 @@ import { PhoneOtpModel } from '../../models/phone-otp.model.js';
 import { OtpLockoutModel } from '../../models/otp-lockout.model.js';
 import { UserModel, type IUserDocument } from '../../models/user.model.js';
 import { PartnerModel } from '../../models/partner.model.js';
+import { NotificationLogModel } from '../../models/notification-log.model.js';
 import { getConfig } from '../../config/env.js';
 import { logger } from '../../logger/logger.js';
 import { normalizePhoneNumber } from '../phone.utils.js';
@@ -254,11 +255,60 @@ export class OtpService {
     });
 
     // 7. Deliver OTP via configured provider adapter (zero plaintext logging)
+    const maskedPhone = phone.length > 6 ? `${phone.slice(0, 4)}****${phone.slice(-4)}` : '****';
     try {
-      await this.provider.sendOtp(phone, rawOtp, correlationId);
+      const sendResult = await this.provider.sendOtp(phone, rawOtp, correlationId);
+      if (NotificationLogModel.db.readyState === 1) {
+        const status =
+          !sendResult.success
+            ? 'FAILED'
+            : sendResult.provider === 'mock' || sendResult.provider === 'msg91'
+              ? 'STUBBED'
+              : 'SENT';
+        try {
+          await NotificationLogModel.create({
+            templateCode: 'OTP_CHALLENGE_SMS',
+            eventCode: 'OTP_CHALLENGE',
+            channel: 'SMS',
+            provider: sendResult.provider,
+            status,
+            recipientMasked: maskedPhone,
+            providerMessageId: sendResult.messageId,
+            timestamp: new Date(),
+          });
+        } catch (logErr) {
+          logger.warn(
+            { err: logErr instanceof Error ? logErr.message : String(logErr), correlationId },
+            'Failed to persist notification delivery log for OTP dispatch',
+          );
+        }
+      }
     } catch (deliveryError) {
       // Do not leave unintended usable OTP challenges after failed delivery
       await PhoneOtpModel.deleteOne({ _id: createdChallenge._id });
+      if (NotificationLogModel.db.readyState === 1) {
+        try {
+          await NotificationLogModel.create({
+            templateCode: 'OTP_CHALLENGE_SMS',
+            eventCode: 'OTP_CHALLENGE',
+            channel: 'SMS',
+            provider: this.provider.providerName,
+            status: 'FAILED',
+            recipientMasked: maskedPhone,
+            errorCode: 'OTP_DELIVERY_FAILED',
+            errorMessage: (deliveryError instanceof Error
+              ? deliveryError.message
+              : String(deliveryError)
+            ).slice(0, 500),
+            timestamp: new Date(),
+          });
+        } catch (logErr) {
+          logger.warn(
+            { err: logErr instanceof Error ? logErr.message : String(logErr), correlationId },
+            'Failed to persist failed notification delivery log for OTP dispatch',
+          );
+        }
+      }
       throw new OtpError(
         'Failed to deliver OTP. Please try again later',
         'OTP_DELIVERY_FAILED',
@@ -467,7 +517,12 @@ export class OtpService {
     await user.save();
 
     // Reset failed verification lockout record on successful authentication
-    await OtpLockoutModel.deleteOne({ phone, userType });
+    const existingLockout = await OtpLockoutModel.findOne({ phone, userType })
+      .select('_id')
+      .lean();
+    if (existingLockout?._id) {
+      await OtpLockoutModel.deleteOne({ _id: existingLockout._id });
+    }
 
     return { user };
   }

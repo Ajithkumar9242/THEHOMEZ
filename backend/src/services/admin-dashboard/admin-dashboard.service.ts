@@ -1,4 +1,6 @@
 import {
+  FulfilmentStatus,
+  ParentOrderStatus,
   PermissionCode,
   type IAdminDashboardSummaryDto,
   type IOperationalExceptionsDto,
@@ -13,6 +15,8 @@ import { PartnerApplicationModel } from '../../models/partner-application.model.
 import { UserModel } from '../../models/user.model.js';
 import { ProductModel } from '../../models/product.model.js';
 import { ServiceAreaModel } from '../../models/service-area.model.js';
+import { OrderModel } from '../../models/order.model.js';
+import { FulfilmentUnitModel } from '../../models/fulfilment-unit.model.js';
 import { PartnerAuditLogModel } from '../../models/partner-audit-log.model.js';
 import { CustomerAuditLogModel } from '../../models/customer-audit-log.model.js';
 import type { AdminDashboardQueryInput } from '../../routes/admin-dashboard.schemas.js';
@@ -126,17 +130,29 @@ export class AdminDashboardService {
     const canReadFinance =
       staff.isSuperAdmin || staff.permissions.includes(PermissionCode.FINANCE_READ);
 
+    const { adminReportsService } = await import('../admin-reports/admin-reports.service.js');
+
     const [
-      activePartnersCount,
+      reportOverview,
+      prevTotalOrdersCount,
       prevActivePartnersCount,
       totalProductsCount,
-      publishedProductsCount,
       activeServiceAreasCount,
-      totalCustomersCount,
       pendingB2bCount,
+      fulfilmentRateAgg,
     ] = await Promise.all([
-      canReadPartner
-        ? PartnerModel.countDocuments({ status: 'ACTIVE' }).catch(() => 0)
+      adminReportsService.getOverview(
+        {
+          dateRange: query.dateRange,
+          startDate: query.startDate,
+          endDate: query.endDate,
+        },
+        staff,
+      ),
+      canReadOrder
+        ? OrderModel.countDocuments({
+            createdAt: { $gte: prevStartDate, $lte: prevEndDate },
+          }).catch(() => 0)
         : Promise.resolve(0),
       canReadPartner
         ? PartnerModel.countDocuments({
@@ -145,16 +161,10 @@ export class AdminDashboardService {
           }).catch(() => 0)
         : Promise.resolve(0),
       canReadCatalog ? ProductModel.countDocuments({}).catch(() => 0) : Promise.resolve(0),
-      canReadCatalog
-        ? ProductModel.countDocuments({ status: 'PUBLISHED' }).catch(() => 0)
-        : Promise.resolve(0),
       canReadCatalog ||
       staff.permissions.includes(PermissionCode.SERVICE_AREA_READ) ||
       staff.isSuperAdmin
         ? ServiceAreaModel.countDocuments({ isActive: true }).catch(() => 0)
-        : Promise.resolve(0),
-      canReadCustomer
-        ? UserModel.countDocuments({ userType: 'CUSTOMER' }).catch(() => 0)
         : Promise.resolve(0),
       canReadCustomer
         ? UserModel.countDocuments({
@@ -165,7 +175,51 @@ export class AdminDashboardService {
             ],
           }).catch(() => 0)
         : Promise.resolve(0),
+      canReadPartner
+        ? FulfilmentUnitModel.aggregate([
+            {
+              $match: {
+                createdAt: { $gte: startDate, $lte: endDate },
+                fulfilmentStatus: { $ne: FulfilmentStatus.CANCELLED },
+              },
+            },
+            {
+              $group: {
+                _id: null,
+                totalUnits: { $sum: 1 },
+                deliveredUnits: {
+                  $sum: {
+                    $cond: [{ $eq: ['$fulfilmentStatus', FulfilmentStatus.DELIVERED] }, 1, 0],
+                  },
+                },
+              },
+            },
+          ]).catch(() => [])
+        : Promise.resolve([]),
     ]);
+
+    const totalOrdersCount = reportOverview.kpis.totalOrders.value ?? 0;
+    const completedOrdersCount = reportOverview.kpis.completedOrders.value ?? 0;
+    const activePartnersCount = reportOverview.kpis.activePartners.value ?? 0;
+    const publishedProductsCount = reportOverview.kpis.publishedProducts.value ?? 0;
+    const totalCustomersCount = reportOverview.kpis.totalCustomers.value ?? 0;
+
+    const actionableStatuses = new Set<string>([
+      ParentOrderStatus.AWAITING_PAYMENT,
+      ParentOrderStatus.CONFIRMED,
+      ParentOrderStatus.PARTIALLY_FULFILLED,
+    ]);
+    const pendingActionOrdersCount = reportOverview.ordersByStatus
+      .filter((row) => actionableStatuses.has(row.key))
+      .reduce((sum, row) => sum + row.count, 0);
+
+    const fStats = fulfilmentRateAgg[0] as { totalUnits?: number; deliveredUnits?: number } | undefined;
+    const totalUnitsInRange = fStats?.totalUnits ?? 0;
+    const deliveredUnitsInRange = fStats?.deliveredUnits ?? 0;
+    const fulfilmentRateValue: number | null =
+      canReadPartner && totalUnitsInRange > 0
+        ? Math.round((deliveredUnitsInRange / totalUnitsInRange) * 100)
+        : null;
 
     // Construct role-authorized response with explicit accounting disclosure
     const summary: IAdminDashboardSummaryDto = {
@@ -174,29 +228,32 @@ export class AdminDashboardService {
       startDate: startDate.toISOString(),
       endDate: endDate.toISOString(),
       orders: {
-        totalOrders: this.buildMetric(0, 'Total Orders', {
+        totalOrders: this.buildMetric(totalOrdersCount, 'Total Orders', {
           isAvailable: canReadOrder,
-          status: 'pending_definition',
-          definitionNote:
-            'Parent Order placement model deferred pending Milestone 5B.5 ratification (Decisions #4, #6, #7).',
+          status: 'active',
+          definitionNote: 'Count of all parent orders created within the selected date window.',
           grossOrNet: 'NOT_APPLICABLE',
-          taxTreatment: 'PENDING_DECISION',
-          deliveryFeeTreatment: 'PENDING_DECISION',
+          taxTreatment: 'NOT_APPLICABLE',
+          deliveryFeeTreatment: 'NOT_APPLICABLE',
           timestampBasis: 'CREATED_AT',
-          sourceOfTruth: 'OrderModel (Milestone 5B.5)',
+          sourceOfTruth: 'orders',
+          previousPeriodValue: canReadOrder ? prevTotalOrdersCount : null,
+          changePercentage: canReadOrder
+            ? this.calculateTrend(totalOrdersCount, prevTotalOrdersCount)
+            : null,
         }),
-        pendingActionOrders: this.buildMetric(0, 'Orders Awaiting Action', {
+        pendingActionOrders: this.buildMetric(pendingActionOrdersCount, 'Orders Awaiting Action', {
           isAvailable: canReadOrder,
-          status: 'pending_definition',
+          status: 'active',
           definitionNote:
-            'Order state machine active action required count pending allocation workflow approval.',
-          sourceOfTruth: 'OrderModel (Milestone 5B.5)',
+            'Count of parent orders in AWAITING_PAYMENT, CONFIRMED, or PARTIALLY_FULFILLED states within the selected date window.',
+          sourceOfTruth: 'orders',
         }),
-        completedOrders: this.buildMetric(0, 'Completed Orders', {
+        completedOrders: this.buildMetric(completedOrdersCount, 'Completed Orders', {
           isAvailable: canReadOrder,
-          status: 'pending_definition',
-          definitionNote: 'Terminal FULFILLED state orders per SRS Section 8.1.',
-          sourceOfTruth: 'OrderModel (Milestone 5B.5)',
+          status: 'active',
+          definitionNote: 'Count of parent orders in terminal FULFILLED state within the selected date window.',
+          sourceOfTruth: 'orders',
         }),
       },
       sales: {
@@ -242,15 +299,17 @@ export class AdminDashboardService {
           status: 'active',
           definitionNote: 'Total active verified merchants and yards servicing platform orders.',
           sourceOfTruth: 'PartnerModel',
-          previousPeriodValue: prevActivePartnersCount,
-          changePercentage: this.calculateTrend(activePartnersCount, prevActivePartnersCount),
+          previousPeriodValue: canReadPartner ? prevActivePartnersCount : null,
+          changePercentage: canReadPartner
+            ? this.calculateTrend(activePartnersCount, prevActivePartnersCount)
+            : null,
         }),
-        fulfilmentRate: this.buildMetric(0, 'Fulfilment Rate', {
+        fulfilmentRate: this.buildMetric(fulfilmentRateValue, 'Fulfilment Rate', {
           isAvailable: canReadPartner,
-          status: 'pending_definition',
+          status: 'active',
           definitionNote:
-            'Sub-order delivery completion SLA percentage pending vendor allocation release.',
-          sourceOfTruth: 'FulfilmentUnit (Milestone 5B.5)',
+            'Percentage of non-cancelled fulfilment units reaching DELIVERED in the selected window. Unavailable when zero non-cancelled units exist.',
+          sourceOfTruth: 'fulfilment_units',
         }),
       },
       settlements: {
@@ -279,8 +338,8 @@ export class AdminDashboardService {
         publishedProducts: this.buildMetric(publishedProductsCount, 'Published Products', {
           isAvailable: canReadCatalog,
           status: 'active',
-          definitionNote: 'Catalog products active and discoverable on customer storefront.',
-          sourceOfTruth: 'ProductModel',
+          definitionNote: 'Catalog products with status = ACTIVE and discoverable on customer storefront.',
+          sourceOfTruth: 'products',
         }),
         activeServiceAreas: this.buildMetric(activeServiceAreasCount, 'Active Service Areas', {
           isAvailable:
@@ -370,39 +429,51 @@ export class AdminDashboardService {
       staff.isSuperAdmin || staff.permissions.includes(PermissionCode.PARTNER_READ);
     const canReadCustomer =
       staff.isSuperAdmin || staff.permissions.includes(PermissionCode.CUSTOMER_READ);
+    const canReadOrder =
+      staff.isSuperAdmin || staff.permissions.includes(PermissionCode.ORDER_READ);
 
     // Parallel fetch of exception candidates across permitted domains
-    const [pendingApplications, suspendedPartners, pendingCustomers] = await Promise.all([
-      canReadPartner
-        ? PartnerApplicationModel.find({
-            status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] },
-          })
-            .sort({ createdAt: -1 })
-            .limit(limit)
-            .lean()
-            .catch(() => [])
-        : Promise.resolve([]),
-      canReadPartner
-        ? PartnerModel.find({ status: 'SUSPENDED' })
-            .sort({ updatedAt: -1 })
-            .limit(limit)
-            .lean()
-            .catch(() => [])
-        : Promise.resolve([]),
-      canReadCustomer
-        ? UserModel.find({
-            userType: 'CUSTOMER',
-            $or: [
-              { 'metadata.b2bStatus': 'PENDING_VERIFICATION' },
-              { status: 'PENDING_VERIFICATION' },
-            ],
-          })
-            .sort({ createdAt: -1 })
-            .limit(limit)
-            .lean()
-            .catch(() => [])
-        : Promise.resolve([]),
-    ]);
+    const [pendingApplications, suspendedPartners, pendingCustomers, pendingFulfilmentUnits] =
+      await Promise.all([
+        canReadPartner
+          ? PartnerApplicationModel.find({
+              status: { $in: ['SUBMITTED', 'UNDER_REVIEW'] },
+            })
+              .sort({ createdAt: -1 })
+              .limit(limit)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        canReadPartner
+          ? PartnerModel.find({ status: 'SUSPENDED' })
+              .sort({ updatedAt: -1 })
+              .limit(limit)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        canReadCustomer
+          ? UserModel.find({
+              userType: 'CUSTOMER',
+              $or: [
+                { 'metadata.b2bStatus': 'PENDING_VERIFICATION' },
+                { status: 'PENDING_VERIFICATION' },
+              ],
+            })
+              .sort({ createdAt: -1 })
+              .limit(limit)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+        canReadOrder
+          ? FulfilmentUnitModel.find({
+              fulfilmentStatus: FulfilmentStatus.PENDING_ASSIGNMENT,
+            })
+              .sort({ createdAt: -1 })
+              .limit(limit)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
 
     for (const app of pendingApplications) {
       items.push({
@@ -453,6 +524,23 @@ export class AdminDashboardService {
           cust.createdAt instanceof Date
             ? cust.createdAt.toISOString()
             : new Date(cust.createdAt).toISOString(),
+      });
+    }
+
+    for (const unit of pendingFulfilmentUnits) {
+      items.push({
+        id: `fu-pending-${unit._id.toString()}`,
+        category: 'FULFILMENT_DELAY',
+        severity: 'WARNING',
+        title: `Fulfilment Pending Assignment: ${unit.fulfilmentUnitNumber}`,
+        description: 'Sub-order fulfilment unit is awaiting partner assignment or acceptance.',
+        entityId: unit.parentOrderId.toString(),
+        entityType: 'order',
+        link: `/orders/${unit.parentOrderId.toString()}`,
+        createdAt:
+          unit.createdAt instanceof Date
+            ? unit.createdAt.toISOString()
+            : new Date(unit.createdAt).toISOString(),
       });
     }
 

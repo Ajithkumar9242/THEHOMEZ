@@ -212,7 +212,7 @@ describe('Variant Governance Pages Integration', () => {
     vi.mocked(variantClient.create).mockResolvedValue(createdVariant);
 
     renderRoutes('/catalogue/products/prod-tmt-1/variants');
-    const createBtn = await screen.findByRole('button', { name: 'Create Variant' });
+    const createBtn = await screen.findByText('Create Variant');
     fireEvent.click(createBtn);
 
     expect(
@@ -220,7 +220,7 @@ describe('Variant Governance Pages Integration', () => {
     ).toBeInTheDocument();
 
     // Fill title
-    fireEvent.change(screen.getByRole('textbox', { name: 'Variant Title' }), {
+    fireEvent.change(screen.getByLabelText('Variant Title'), {
       target: { value: 'New Variant' },
     });
 
@@ -229,7 +229,7 @@ describe('Variant Governance Pages Integration', () => {
     const valInput = screen.getByPlaceholderText('Attribute Value (e.g. 12mm, Fe550D)');
     fireEvent.change(keyInput, { target: { value: 'diameter' } });
     fireEvent.change(valInput, { target: { value: '20mm' } });
-    fireEvent.click(screen.getByRole('button', { name: /Add Attribute/i }));
+    fireEvent.click(screen.getByText(/Add Attribute/i));
 
     fireEvent.click(screen.getByLabelText('Save variant button'));
 

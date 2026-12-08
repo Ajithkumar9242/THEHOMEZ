@@ -1,7 +1,8 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Space, Typography, Tag, Segmented, Button, Tooltip } from 'antd';
-import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import type { DashboardDateRange } from '@thehomez/shared-types';
+import { BarChartOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { PermissionCode, type DashboardDateRange } from '@thehomez/shared-types';
 import { useAuth } from '../../../providers/AuthProvider.js';
 
 interface DashboardHeaderProps {
@@ -18,6 +19,16 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   isRefreshing,
 }) => {
   const { user } = useAuth();
+  const navigate = useNavigate();
+
+  const canAccessReports =
+    user?.roles?.includes('SUPER_ADMIN') ||
+    [
+      PermissionCode.AUDIT_READ,
+      PermissionCode.ORDER_READ,
+      PermissionCode.PARTNER_READ,
+      PermissionCode.FINANCE_READ,
+    ].some((perm) => user?.permissions?.includes(perm));
 
   const formattedDate = new Intl.DateTimeFormat('en-IN', {
     weekday: 'long',
@@ -117,6 +128,20 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
               Refresh
             </Button>
           </Tooltip>
+          {canAccessReports && (
+            <Button
+              type="primary"
+              icon={<BarChartOutlined aria-hidden="true" />}
+              onClick={() => navigate('/reports')}
+              style={{
+                borderRadius: 8,
+                height: 36,
+                fontWeight: 500,
+              }}
+            >
+              Open Reports
+            </Button>
+          )}
         </Space>
       </div>
     </header>

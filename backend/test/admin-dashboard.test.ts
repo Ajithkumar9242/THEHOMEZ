@@ -15,6 +15,8 @@ import { PartnerModel } from '../src/models/partner.model.js';
 import { ProductModel } from '../src/models/product.model.js';
 import { ServiceAreaModel } from '../src/models/service-area.model.js';
 import { PartnerApplicationModel } from '../src/models/partner-application.model.js';
+import { OrderModel } from '../src/models/order.model.js';
+import { FulfilmentUnitModel } from '../src/models/fulfilment-unit.model.js';
 import { PartnerAuditLogModel } from '../src/models/partner-audit-log.model.js';
 import { CustomerAuditLogModel } from '../src/models/customer-audit-log.model.js';
 
@@ -114,6 +116,40 @@ describe('Admin Dashboard Backend Implementation & Security Verification', () =>
     } as any);
     vi.spyOn(CustomerAuditLogModel, 'find').mockReturnValue({
       sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }),
+    } as any);
+    vi.spyOn(OrderModel, 'countDocuments').mockResolvedValue(2 as any);
+    vi.spyOn(OrderModel, 'aggregate').mockImplementation((pipeline: any[]) => {
+      const group = pipeline?.find((stage) => stage.$group)?.$group;
+      if (group?._id === null) {
+        return Promise.resolve([
+          {
+            totalOrders: 4,
+            completedOrders: 1,
+            cancelledOrders: 1,
+            grossSalesPaise: 120000,
+            materialSubtotalPaise: 100000,
+          },
+        ]) as any;
+      }
+      if (group?._id === '$orderStatus') {
+        return Promise.resolve([
+          { _id: 'CONFIRMED', count: 2, amountPaise: 60000 },
+          { _id: 'FULFILLED', count: 1, amountPaise: 40000 },
+          { _id: 'CANCELLED', count: 1, amountPaise: 20000 },
+        ]) as any;
+      }
+      return Promise.resolve([]) as any;
+    });
+    vi.spyOn(FulfilmentUnitModel, 'aggregate').mockImplementation((pipeline: any[]) => {
+      const group = pipeline?.find((stage) => stage.$group)?.$group;
+      if (group?._id === null && group?.totalUnits) {
+        return Promise.resolve([{ _id: null, totalUnits: 4, deliveredUnits: 3 }]) as any;
+      }
+      return Promise.resolve([]) as any;
+    });
+    vi.spyOn(FulfilmentUnitModel, 'find').mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }),
+      select: () => ({ lean: () => Promise.resolve([]) }),
     } as any);
     const originalFind = UserModel.find.bind(UserModel);
     vi.spyOn(UserModel, 'find').mockImplementation((query: any) => {
@@ -245,10 +281,14 @@ describe('Admin Dashboard Backend Implementation & Security Verification', () =>
 
       const summary = await dashboardService.getSummary({ dateRange: '30d' }, superAdminContext);
 
-      // Verify Orders definition disclosure
-      expect(summary.orders.totalOrders.status).toBe('pending_definition');
-      expect(summary.orders.totalOrders.sourceOfTruth).toContain('OrderModel');
-      expect(summary.orders.totalOrders.taxTreatment).toBe('PENDING_DECISION');
+      // Verify Orders live aggregation disclosure
+      expect(summary.orders.totalOrders.status).toBe('active');
+      expect(summary.orders.totalOrders.value).toBe(4);
+      expect(summary.orders.totalOrders.sourceOfTruth).toBe('orders');
+      expect(summary.orders.pendingActionOrders.value).toBe(2);
+      expect(summary.orders.completedOrders.value).toBe(1);
+      expect(summary.fulfilment.fulfilmentRate.status).toBe('active');
+      expect(summary.fulfilment.fulfilmentRate.value).toBe(75);
 
       // Verify Gross Sales (GOV) definition disclosure
       expect(summary.sales.grossSalesPaise.status).toBe('pending_definition');

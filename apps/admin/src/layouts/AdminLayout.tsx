@@ -121,7 +121,12 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         (location.pathname === '/partners' || location.pathname.startsWith('/partners/'))) ||
       (item.key === '/orders' &&
         (location.pathname === '/orders' || location.pathname.startsWith('/orders/'))) ||
-      (item.key === '/settings/roles' && location.pathname.startsWith('/settings/roles')),
+      (item.key === '/settings/roles' && location.pathname.startsWith('/settings/roles')) ||
+      (item.key === '/settings' &&
+        (location.pathname === '/settings' ||
+          location.pathname.startsWith('/settings/audit-logs'))) ||
+      (item.key === '/notifications' && location.pathname.startsWith('/notifications')) ||
+      (item.key === '/reports' && location.pathname.startsWith('/reports')),
   );
 
   const breadcrumbItems = useMemo(
@@ -174,11 +179,23 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       );
     }
     if (item.key === '/reports') {
-      return user?.permissions.includes(PermissionCode.AUDIT_READ);
+      return (
+        user?.permissions.includes(PermissionCode.AUDIT_READ) ||
+        user?.permissions.includes(PermissionCode.ORDER_READ) ||
+        user?.permissions.includes(PermissionCode.PARTNER_READ) ||
+        user?.permissions.includes(PermissionCode.FINANCE_READ)
+      );
+    }
+    if (item.key === '/notifications') {
+      return (
+        user?.permissions.includes(PermissionCode.SETTINGS_WRITE) ||
+        user?.permissions.includes(PermissionCode.AUDIT_READ)
+      );
     }
     if (item.key === '/settings') {
       return (
         user?.permissions.includes(PermissionCode.SETTINGS_WRITE) ||
+        user?.permissions.includes(PermissionCode.AUDIT_READ) ||
         user?.permissions.includes(PermissionCode.RBAC_MANAGE)
       );
     }
@@ -199,7 +216,10 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       key === '/partners' ||
       key === '/partner-applications' ||
       key === '/orders' ||
-      key === '/settings/roles',
+      key === '/settings/roles' ||
+      key === '/settings' ||
+      key === '/notifications' ||
+      key === '/reports',
     );
 
   const handleNavClick = (key: string) => {

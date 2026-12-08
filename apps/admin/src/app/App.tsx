@@ -28,6 +28,10 @@ import { DashboardOverviewPage } from '../features/dashboard/pages/DashboardOver
 import { OrderDirectoryPage } from '../features/orders/pages/OrderDirectoryPage.js';
 import { OrderDetailPage } from '../features/orders/pages/OrderDetailPage.js';
 import { RoleCataloguePage } from '../features/roles/pages/RoleCataloguePage.js';
+import { PlatformSettingsPage } from '../features/settings/pages/PlatformSettingsPage.js';
+import { AuditLogsPage } from '../features/settings/pages/AuditLogsPage.js';
+import { NotificationsPage } from '../features/notifications/pages/NotificationsPage.js';
+import { ReportsPage } from '../features/reports/pages/ReportsPage.js';
 
 function CategoryLayout() {
   return (
@@ -101,6 +105,53 @@ function ShellRoutes() {
       <Route element={<ProtectedRoute permission={PermissionCode.RBAC_MANAGE} />}>
         <Route element={<CategoryLayout />}>
           <Route path="/settings/roles" element={<RoleCataloguePage />} />
+        </Route>
+      </Route>
+      <Route
+        element={
+          <ProtectedRoute
+            anyPermissions={[
+              PermissionCode.SETTINGS_WRITE,
+              PermissionCode.AUDIT_READ,
+              PermissionCode.RBAC_MANAGE,
+            ]}
+          />
+        }
+      >
+        <Route element={<CategoryLayout />}>
+          <Route path="/settings" element={<PlatformSettingsPage />} />
+        </Route>
+      </Route>
+      <Route element={<ProtectedRoute permission={PermissionCode.AUDIT_READ} />}>
+        <Route element={<CategoryLayout />}>
+          <Route path="/settings/audit-logs" element={<AuditLogsPage />} />
+        </Route>
+      </Route>
+      <Route
+        element={
+          <ProtectedRoute
+            anyPermissions={[PermissionCode.SETTINGS_WRITE, PermissionCode.AUDIT_READ]}
+          />
+        }
+      >
+        <Route element={<CategoryLayout />}>
+          <Route path="/notifications" element={<NotificationsPage />} />
+        </Route>
+      </Route>
+      <Route
+        element={
+          <ProtectedRoute
+            anyPermissions={[
+              PermissionCode.AUDIT_READ,
+              PermissionCode.ORDER_READ,
+              PermissionCode.PARTNER_READ,
+              PermissionCode.FINANCE_READ,
+            ]}
+          />
+        }
+      >
+        <Route element={<CategoryLayout />}>
+          <Route path="/reports" element={<ReportsPage />} />
         </Route>
       </Route>
       <Route element={<ProtectedRoute permission={PermissionCode.CATALOG_READ} />}>

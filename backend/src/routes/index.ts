@@ -53,4 +53,10 @@ export * from './admin-storage.routes.js';
 export * from './admin-storage.schemas.js';
 export * from './admin-order.routes.js';
 export * from './admin-order.schemas.js';
+export * from './admin-settings.routes.js';
+export * from './admin-settings.schemas.js';
+export * from './admin-notifications.routes.js';
+export * from './admin-notifications.schemas.js';
+export * from './admin-reports.routes.js';
+export * from './admin-reports.schemas.js';
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import {
   PermissionCode,
@@ -187,21 +187,25 @@ describe('Catalogue Units Management Pages', () => {
       vi.mocked(useAuth).mockReturnValue(authContext(staffWithCatalogWrite));
       vi.mocked(unitClient.list).mockResolvedValue([sqftUnit]);
 
-      renderList();
+      const { container } = renderList();
       await screen.findByText('SQ_FT');
 
+      const filtersRoot = container.querySelector('.unit-filters') as HTMLElement;
+      const classificationGroup = container.querySelector('.unit-classification-filter') as HTMLElement;
+      const statusGroup = container.querySelector('.unit-inactive-filter') as HTMLElement;
+
       // Classification filter
-      fireEvent.click(screen.getByRole('radio', { name: 'AREA' }));
+      fireEvent.click(within(classificationGroup).getByRole('radio', { name: 'AREA' }));
 
       // Status filter
-      fireEvent.click(screen.getByRole('radio', { name: 'All units' }));
+      fireEvent.click(within(statusGroup).getByRole('radio', { name: 'All units' }));
 
       // Search input
-      const searchInput = screen.getByPlaceholderText(/e\.g\. SQ_FT, Tonne/i);
+      const searchInput = within(filtersRoot).getByPlaceholderText(/e\.g\. SQ_FT, Tonne/i);
       fireEvent.change(searchInput, { target: { value: 'SQ_FT' } });
 
       // Apply
-      fireEvent.click(screen.getByRole('button', { name: /Apply filters/i }));
+      fireEvent.click(within(filtersRoot).getByRole('button', { name: /Apply filters/i }));
 
       await waitFor(() => {
         expect(unitClient.list).toHaveBeenLastCalledWith(

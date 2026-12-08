@@ -17,10 +17,16 @@ export class UnitController {
   public async listUnits(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const classification = req.query.classification as UnitClassification | undefined;
+      const rawActiveOnly = req.query.activeOnly as unknown;
       const activeOnly =
-        req.query.activeOnly !== undefined ? req.query.activeOnly === 'true' : true;
+        typeof rawActiveOnly === 'boolean'
+          ? rawActiveOnly
+          : rawActiveOnly !== undefined
+            ? rawActiveOnly === 'true'
+            : true;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
 
-      const units = await unitService.listUnits({ classification, activeOnly });
+      const units = await unitService.listUnits({ classification, activeOnly, search });
 
       const response: IApiResponse<IUnit[]> = {
         success: true,

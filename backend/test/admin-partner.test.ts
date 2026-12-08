@@ -11,6 +11,7 @@ import { ServiceAreaModel } from '../src/models/service-area.model.js';
 import { RefreshTokenModel } from '../src/models/refresh-token.model.js';
 import { PartnerAuditLogModel } from '../src/models/partner-audit-log.model.js';
 import { PhoneOtpModel } from '../src/models/phone-otp.model.js';
+import { OtpLockoutModel } from '../src/models/otp-lockout.model.js';
 import { RoleModel } from '../src/models/role.model.js';
 import { TokenService } from '../src/services/token/token.service.js';
 import { OtpService, hashOtp } from '../src/services/otp/otp.service.js';
@@ -1834,6 +1835,49 @@ describe('Stage C-8B.1: Admin Partner Management Security, Transaction & Regress
         const result = await otpService.verifyOtp(phone, plainOtp, UserType.PARTNER);
         expect(result.user).toBeDefined();
         expect(result.user.phone).toBe(phone);
+      });
+
+      it('clears an existing OtpLockout record by _id on successful verifyOtp without violating test isolation', async () => {
+        const config = getConfig();
+        const phone = uniquePhone();
+        const plainOtp = '123456';
+        const pepper = config.auth.otp.pepperSecret;
+        const hashedOtp = hashOtp(plainOtp, pepper);
+
+        await UserModel.create({
+          phone,
+          email: uniqueEmail('otp-lockout-clear-user'),
+          userType: UserType.PARTNER,
+          status: UserStatus.ACTIVE,
+          partnerId: activePartner._id,
+          roles: [],
+        });
+
+        await PhoneOtpModel.create({
+          phone,
+          userType: UserType.PARTNER,
+          hashedOtp,
+          attempts: 0,
+          maxAttempts: 3,
+          expiresAt: new Date(Date.now() + 300000),
+          cooldownUntil: new Date(Date.now() + 60000),
+          isConsumed: false,
+        });
+
+        await OtpLockoutModel.create({
+          phone,
+          userType: UserType.PARTNER,
+          failedAttempts: 2,
+        });
+
+        const result = await otpService.verifyOtp(phone, plainOtp, UserType.PARTNER);
+        expect(result.user.phone).toBe(phone);
+
+        const remainingLockout = await OtpLockoutModel.findOne({
+          phone,
+          userType: UserType.PARTNER,
+        }).lean();
+        expect(remainingLockout).toBeNull();
       });
 
       it('rejects OTP verification with 403 PARTNER_NOT_ACTIVE when parent partner is SUSPENDED', async () => {
