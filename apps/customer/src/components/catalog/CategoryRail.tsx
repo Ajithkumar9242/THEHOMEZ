@@ -6,10 +6,12 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   FiArrowRight,
   FiBox,
   FiDroplet,
+  FiGrid,
   FiLayers,
   FiTool,
   FiZap,
@@ -20,44 +22,25 @@ import { useStorefront } from '../../context/StorefrontContext.js';
 const getCategoryIcon = (slug: string) => {
   switch (slug) {
     case 'structural-steel':
-      return <FiTool size={22} />;
+      return <FiTool size={22} aria-hidden="true" />;
     case 'cement-concrete':
-      return <FiLayers size={22} />;
-    case 'plumbing-sanitary':
-    case 'plumbing':
-      return <FiDroplet size={22} />;
-    case 'electrical':
-    case 'electrical-lighting':
-      return <FiZap size={22} />;
-    default:
-      return <FiBox size={22} />;
-  }
-};
-
-const getCategorySubchips = (cat: ICategoryTreeItem) => {
-  if (cat.subcategories && cat.subcategories.length > 0) {
-    return cat.subcategories.slice(0, 3).map((s) => s.name);
-  }
-  switch (cat.slug) {
-    case 'structural-steel':
-      return ['Fe 550D Rebars', 'Binding Wire', 'MS Angles'];
-    case 'cement-concrete':
-      return ['OPC 53 Grade', 'PPC', 'Ready-Mix'];
+      return <FiLayers size={22} aria-hidden="true" />;
     case 'masonry-blocks':
-      return ['AAC Blocks', 'Solid Clay Bricks', 'Fly Ash'];
-    case 'plumbing':
+      return <FiGrid size={22} aria-hidden="true" />;
     case 'plumbing-sanitary':
-      return ['CPVC Pipes', 'SWR Fittings', 'Overhead Tanks'];
+    case 'plumbing':
+      return <FiDroplet size={22} aria-hidden="true" />;
     case 'electrical':
     case 'electrical-lighting':
-      return ['FR Copper Wires', 'Conduits', 'MCBs & DBs'];
+      return <FiZap size={22} aria-hidden="true" />;
     default:
-      return ['Certified Batches', 'Wholesale Rates'];
+      return <FiBox size={22} aria-hidden="true" />;
   }
 };
 
 export const CategoryRail: React.FC = () => {
   const { apiClient, navigateToCategory } = useStorefront();
+  const prefersReducedMotion = useReducedMotion();
   const [categories, setCategories] = useState<ICategoryTreeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -89,10 +72,13 @@ export const CategoryRail: React.FC = () => {
 
   if (loading) {
     return (
-      <div style={{ margin: '32px 0' }}>
-        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '16px' }}>
-          Explore Building Materials
-        </h2>
+      <section className="thz-category-rail-section" aria-label="Loading material categories">
+        <div className="thz-category-rail-header">
+          <div>
+            <span className="thz-section-eyebrow">Shop by Category</span>
+            <h2 className="thz-section-title">Explore Building Materials</h2>
+          </div>
+        </div>
         <div className="thz-cat-grid">
           {[1, 2, 3, 4].map((i) => (
             <div
@@ -102,7 +88,7 @@ export const CategoryRail: React.FC = () => {
             />
           ))}
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -110,8 +96,18 @@ export const CategoryRail: React.FC = () => {
     return null;
   }
 
+  const canObserveInView = typeof IntersectionObserver !== 'undefined';
+
   return (
-    <section className="thz-category-rail-section" aria-labelledby="cat-rail-title">
+    <motion.section
+      className="thz-category-rail-section"
+      aria-labelledby="cat-rail-title"
+      initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+      {...(canObserveInView
+        ? { whileInView: { opacity: 1, y: 0 }, viewport: { once: true, amount: 'some' as const } }
+        : { animate: { opacity: 1, y: 0 } })}
+      transition={{ duration: prefersReducedMotion ? 0 : 0.28, ease: [0.22, 1, 0.36, 1] }}
+    >
       <div className="thz-category-rail-header">
         <div>
           <span className="thz-section-eyebrow">Shop by Category</span>
@@ -125,41 +121,46 @@ export const CategoryRail: React.FC = () => {
       </div>
 
       <div className="thz-cat-grid">
-        {categories.map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            className="thz-cat-card"
-            onClick={() => navigateToCategory(cat.slug)}
-            aria-label={`Browse category: ${cat.name}`}
-          >
-            <div className="thz-cat-card-top">
-              <div className="thz-cat-icon-box" aria-hidden="true">
-                {getCategoryIcon(cat.slug)}
-              </div>
-              <span className="thz-cat-count-pill">
-                {cat.subcategories && cat.subcategories.length > 0
-                  ? `${cat.subcategories.length} Types`
-                  : 'Certified'}
-              </span>
-            </div>
-            <div>
-              <div className="thz-cat-card-name">{cat.name}</div>
-              <div className="thz-cat-sub-chips">
-                {getCategorySubchips(cat).map((sub, i) => (
-                  <span key={i} className="thz-cat-sub-chip">
-                    {sub}
+        {categories.map((cat) => {
+          const liveSubs = (cat.subcategories ?? []).slice(0, 3);
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              className="thz-cat-card"
+              onClick={() => navigateToCategory(cat.slug)}
+              aria-label={`Browse category: ${cat.name}`}
+            >
+              <div className="thz-cat-card-top">
+                <div className="thz-cat-icon-box" aria-hidden="true">
+                  {getCategoryIcon(cat.slug)}
+                </div>
+                {cat.subcategories && cat.subcategories.length > 0 ? (
+                  <span className="thz-cat-count-pill">
+                    {cat.subcategories.length} {cat.subcategories.length === 1 ? 'Type' : 'Types'}
                   </span>
-                ))}
+                ) : null}
               </div>
-            </div>
-            <div className="thz-cat-card-footer">
-              <span>Browse Category</span>
-              <FiArrowRight className="thz-cat-arrow" size={15} aria-hidden="true" />
-            </div>
-          </button>
-        ))}
+              <div>
+                <div className="thz-cat-card-name">{cat.name}</div>
+                {liveSubs.length > 0 ? (
+                  <div className="thz-cat-sub-chips">
+                    {liveSubs.map((sub) => (
+                      <span key={sub.id} className="thz-cat-sub-chip">
+                        {sub.name}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              <div className="thz-cat-card-footer">
+                <span>Browse Division</span>
+                <FiArrowRight className="thz-cat-arrow" size={15} aria-hidden="true" />
+              </div>
+            </button>
+          );
+        })}
       </div>
-    </section>
+    </motion.section>
   );
 };

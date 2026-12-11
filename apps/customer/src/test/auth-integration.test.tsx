@@ -170,14 +170,15 @@ describe('Customer Authentication Integration (Milestone 5A.2 — Chat C)', () =
       // Modal shows success and Header immediately reflects authenticated state
       expect(await screen.findByText(/Signed in to TheHomez/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /My Account/i })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Sign out/i })).toBeInTheDocument();
 
       // Close modal
       fireEvent.click(screen.getByRole('button', { name: /Continue to Storefront/i }));
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-      // Logout via Header button
-      fireEvent.click(screen.getByRole('button', { name: /Sign out/i }));
+      // Open Profile dropdown and click Sign Out
+      fireEvent.click(screen.getByRole('button', { name: /My Account/i }));
+      const signOutItem = await screen.findByRole('menuitem', { name: /Sign Out/i });
+      fireEvent.click(signOutItem);
       expect(await screen.findByRole('button', { name: /Sign in with phone OTP/i })).toBeInTheDocument();
 
       // Verify zero tokens stored in localStorage / sessionStorage

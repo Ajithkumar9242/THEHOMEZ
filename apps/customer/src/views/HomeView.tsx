@@ -1,24 +1,25 @@
 /**
- * TheHomez Marketplace Homepage View (`/`)
+ * Storefront Homepage View (Minimalist Editorial Marketplace)
  *
- * Implements:
- * - Architectural dark-slate hero canvas with live dispatch staging monitor
- * - Unserviceable area notice banner (Decision #50 / AC-DISCOV-25)
- * - Quality & Commercial Trust Pillars ("The TheHomez Standard")
- * - Two-tier category taxonomy ribbon (CategoryRail)
- * - Interactive category-filtered Featured Materials ribbon calling GET /api/v1/storefront/products
- * - Commercial B2B Contractor Advantage showcase
- * - 3-step direct jobsite fulfillment workflow
- * - Live loading, empty, and error states
+ * Structure:
+ * 1. Serviceability Notice (when PIN is unserviceable)
+ * 2. Editorial Hero Carousel
+ * 3. Category Discovery Rail (live categories)
+ * 4. Featured Building Materials (live products + category filter tabs)
+ * 5. Shop by Requirement (live category groupings)
+ * 6. Delivery & Serviceability Strip + Quality/Compliance & Commercial Supply
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
+import type { ICategoryTreeItem, IStorefrontProductCard } from '@thehomez/shared-types';
 import {
-  FiAlertTriangle,
   FiArrowRight,
-  FiBarChart2,
-  FiCheck,
+  FiCheckCircle,
   FiFileText,
+  FiLayers,
+  FiMapPin,
+  FiPackage,
   FiShield,
   FiTruck,
 } from 'react-icons/fi';
@@ -26,350 +27,448 @@ import { useStorefront } from '../context/StorefrontContext.js';
 import { HeroCarousel } from '../components/home/HeroCarousel.js';
 import { CategoryRail } from '../components/catalog/CategoryRail.js';
 import { ProductCard } from '../components/catalog/ProductCard.js';
-import { LoadingSkeleton } from '../components/common/LoadingSkeleton.js';
-import { ErrorDisplay } from '../components/common/ErrorBoundary.js';
-import type { IStorefrontProductCard } from '@thehomez/shared-types';
 
-interface FilterTab {
-  id: string;
-  label: string;
-  keywords?: string[];
-}
-
-const FILTER_TABS: FilterTab[] = [
-  { id: 'all', label: 'All Materials' },
-  { id: 'steel', label: 'Structural Steel', keywords: ['steel', 'tmt', 'rebar', 'tiscon'] },
-  {
-    id: 'cement',
+const REQUIREMENT_DESCRIPTIONS: Record<string, { label: string; summary: string }> = {
+  'structural-steel': {
+    label: 'Structural Framing & Steel',
+    summary: 'Fe 550D TMT rebars, MS sections, and binding wire with mill test certificates.',
+  },
+  'cement-concrete': {
     label: 'Cement & Concrete',
-    keywords: ['cement', 'concrete', 'ultratech', 'opc', 'ppc'],
+    summary: 'Fresh-batch OPC 53, PPC, and ready-mix solutions dispatched from regional hubs.',
   },
-  {
-    id: 'masonry',
-    label: 'Masonry & Bricks',
-    keywords: ['brick', 'block', 'aac', 'porotherm', 'clay'],
+  'masonry-blocks': {
+    label: 'Masonry & Walling',
+    summary: 'AAC blocks, solid clay bricks, and mortar mixes for structural and partition walls.',
   },
-  {
-    id: 'plumbing-electrical',
-    label: 'Plumbing & Electrical',
-    keywords: ['pipe', 'cpvc', 'pvc', 'wire', 'havells', 'supreme'],
+  'plumbing-sanitary': {
+    label: 'Plumbing & Piping',
+    summary: 'CPVC, SWR pipes, fittings, and water storage engineered for site pressure specs.',
   },
-];
+  plumbing: {
+    label: 'Plumbing & Piping',
+    summary: 'CPVC, SWR pipes, fittings, and water storage engineered for site pressure specs.',
+  },
+  electrical: {
+    label: 'Electrical & Wiring',
+    summary: 'FR copper cabling, conduits, and distribution gear for residential and commercial sites.',
+  },
+  'electrical-lighting': {
+    label: 'Electrical & Wiring',
+    summary: 'FR copper cabling, conduits, and distribution gear for residential and commercial sites.',
+  },
+};
 
 export const HomeView: React.FC = () => {
-  const { pincode, isServiceable, apiClient, navigateToPlp, openLocationModal } = useStorefront();
+  const {
+    pincode,
+    serviceArea,
+    isServiceable,
+    apiClient,
+    navigateToPlp,
+    navigateToCategory,
+    openLocationModal,
+  } = useStorefront();
+  const prefersReducedMotion = useReducedMotion();
 
-  const [featuredProducts, setFeaturedProducts] = useState<IStorefrontProductCard[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string>('all');
+  const [featured, setFeatured] = useState<IStorefrontProductCard[]>([]);
+  const [liveCategories, setLiveCategories] = useState<ICategoryTreeItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [activeFilter, setActiveFilter] = useState<string>('all');
 
-  const fetchFeatured = async () => {
+  const fetchHomepageData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      setLoading(true);
-      setError(null);
-      const res = await apiClient.listProducts({
-        limit: 8,
-        sort: 'featured',
-        pincode: pincode || undefined,
-      });
-      setFeaturedProducts(res.items);
+      const [productsRes, categoriesRes] = await Promise.all([
+        apiClient.listProducts({
+          limit: 8,
+          sort: 'featured',
+          pincode: pincode ?? undefined,
+        }),
+        apiClient.getCategories().catch(() => [] as ICategoryTreeItem[]),
+      ]);
+      setFeatured(productsRes.items);
+      setLiveCategories(
+        [...categoriesRes].sort((a, b) => a.displayOrder - b.displayOrder),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load featured materials');
+      setError(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [apiClient, pincode]);
 
   useEffect(() => {
-    fetchFeatured();
-  }, [pincode, apiClient]);
+    void fetchHomepageData();
+  }, [fetchHomepageData]);
 
-  const activeTab = FILTER_TABS.find((t) => t.id === activeTabId);
-  const displayedProducts =
-    activeTab && activeTab.keywords
-      ? featuredProducts.filter((p) => {
-          const text =
-            `${p.title} ${p.brand || ''} ${p.category?.name || ''} ${p.subcategory?.name || ''}`.toLowerCase();
-          return activeTab.keywords?.some((kw) => text.includes(kw));
-        })
-      : featuredProducts;
+  // Build filter tabs dynamically from live categories present, always keeping 'All' first
+  const filterTabs = useMemo(() => {
+    const base = [{ key: 'all', label: 'All Materials' }];
+    const catTabs = liveCategories.slice(0, 5).map((cat) => ({
+      key: cat.slug,
+      label: cat.name,
+    }));
+    return [...base, ...catTabs];
+  }, [liveCategories]);
+
+  // Reset active filter if the selected category is no longer in the list
+  useEffect(() => {
+    if (activeFilter !== 'all' && !filterTabs.some((t) => t.key === activeFilter)) {
+      setActiveFilter('all');
+    }
+  }, [activeFilter, filterTabs]);
+
+  const filteredProducts = useMemo(() => {
+    if (activeFilter === 'all') {
+      return featured;
+    }
+    return featured.filter(
+      (product) =>
+        product.category?.slug === activeFilter ||
+        product.subcategory?.slug === activeFilter,
+    );
+  }, [featured, activeFilter]);
+
+  const requirementGroups = useMemo(() => {
+    return liveCategories.slice(0, 5).map((cat) => {
+      const meta = REQUIREMENT_DESCRIPTIONS[cat.slug];
+      return {
+        slug: cat.slug,
+        name: meta?.label ?? cat.name,
+        categoryName: cat.name,
+        summary:
+          meta?.summary ??
+          `Explore verified ${cat.name.toLowerCase()} inventory dispatched from regional hubs.`,
+      };
+    });
+  }, [liveCategories]);
+
+  const canObserveInView = typeof IntersectionObserver !== 'undefined';
+  const sectionRevealProps = prefersReducedMotion
+    ? {}
+    : canObserveInView
+      ? {
+          initial: { opacity: 0, y: 12 },
+          whileInView: { opacity: 1, y: 0 },
+          viewport: { once: true, amount: 'some' as const },
+          transition: { duration: 0.28, ease: [0.22, 1, 0.36, 1] as const },
+        }
+      : {
+          initial: { opacity: 0, y: 12 },
+          animate: { opacity: 1, y: 0 },
+          transition: { duration: 0.28, ease: [0.22, 1, 0.36, 1] as const },
+        };
 
   return (
-    <div className="thz-home-view">
-      {/* Unserviceable Warning Notice (Decision #50 / AC-DISCOV-25) */}
+    <div className="thz-home-view thz-home-flow">
+      {/* Unserviceable Area Notice */}
       {isServiceable === false && pincode && (
         <div className="thz-notice-banner warning" role="status">
-          <FiAlertTriangle size={20} aria-hidden="true" style={{ flexShrink: 0 }} />
-          <div style={{ flex: 1 }}>
-            <strong>Delivery Not Available in Postal Code {pincode}</strong>
-            <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>
-              We do not deliver to this postal code yet. You are browsing the catalogue in view-only
-              mode with baseline pricing.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="thz-btn-secondary"
-            onClick={openLocationModal}
-            style={{ fontSize: '0.825rem' }}
-          >
+          <span>
+            <strong>View-Only Mode:</strong> Delivery is not currently active for PIN{' '}
+            <strong>{pincode}</strong>. You can browse materials and specifications, or switch to a
+            serviceable PIN to enable cart &amp; dispatch.
+          </span>
+          <button type="button" className="thz-btn-secondary" onClick={openLocationModal}>
             Change PIN
           </button>
         </div>
       )}
 
-      {/* Editorial Hero Carousel */}
+      {/* 1. Editorial Architectural Hero Carousel */}
       <HeroCarousel />
 
-      {/* Quality & Commercial Trust Pillars ("The TheHomez Standard") */}
-      <section className="thz-trust-section" aria-labelledby="trust-section-title">
-        <div className="thz-section-header">
-          <span className="thz-section-eyebrow">The TheHomez Standard</span>
-          <h2 id="trust-section-title" className="thz-section-title">
-            Engineered For Contractors & Professional Builders
-          </h2>
-          <p className="thz-section-desc">
-            Contractor-grade compliance, guaranteed material traceability, and transparent wholesale pricing.
-          </p>
-        </div>
-        <div className="thz-trust-grid">
-          <div className="thz-trust-card">
-            <div className="thz-trust-icon-box" aria-hidden="true">
-              <FiFileText size={22} />
-            </div>
-            <h3 className="thz-trust-card-title">Mill Test Certificates (MTC)</h3>
-            <p className="thz-trust-card-desc">
-              Direct mill traceability for every structural steel heat number and cement batch.
-              Chemistry and tensile test certificates provided upon dispatch.
-            </p>
-          </div>
-          <div className="thz-trust-card">
-            <div className="thz-trust-icon-box" aria-hidden="true">
-              <FiShield size={22} />
-            </div>
-            <h3 className="thz-trust-card-title">Weighbridge Weight Slips</h3>
-            <p className="thz-trust-card-desc">
-              Computerized gross and tare weighbridge verification at the hub. Never pay for nominal
-              or estimated weight shortages on your jobsite.
-            </p>
-          </div>
-          <div className="thz-trust-card">
-            <div className="thz-trust-icon-box" aria-hidden="true">
-              <FiBarChart2 size={22} />
-            </div>
-            <h3 className="thz-trust-card-title">Wholesale Volume Tiers</h3>
-            <p className="thz-trust-card-desc">
-              Transparent multi-tier wholesale discounts that dynamically scale as your order
-              reaches half-truckload and full-trailer commercial quantities.
-            </p>
-          </div>
-          <div className="thz-trust-card">
-            <div className="thz-trust-icon-box" aria-hidden="true">
-              <FiTruck size={22} />
-            </div>
-            <h3 className="thz-trust-card-title">Dedicated Site Logistics</h3>
-            <p className="thz-trust-card-desc">
-              Tailored transport fleet including boom crane offloading trucks, flatbed trailers, and
-              6-wheel tippers dispatched straight to your jobsite coordinate.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Category Navigation Rail */}
+      {/* 2. Live Category Discovery Rail */}
       <CategoryRail />
 
-      {/* Featured Materials Ribbon */}
-      <section className="thz-featured-section" aria-labelledby="featured-title">
-        <div className="thz-featured-header">
+      {/* 3. Featured Building Materials */}
+      <motion.section
+        className="thz-home-section"
+        aria-labelledby="featured-materials-title"
+        {...sectionRevealProps}
+      >
+        <div className="thz-section-header">
           <div>
-            <span className="thz-section-eyebrow">Spot Delivery Catalogue</span>
-            <h2 id="featured-title" className="thz-section-title">
+            <span className="thz-section-eyebrow">Live Hub Inventory</span>
+            <h2 id="featured-materials-title" className="thz-section-title">
               Featured Building Materials
             </h2>
-            <p className="thz-featured-header-subtitle">
-              Standard trade catalogue items ready for dispatch from central hubs
-            </p>
           </div>
-          <button type="button" className="thz-link-btn" onClick={() => navigateToPlp({})}>
-            <span>View All ({featuredProducts.length})</span>
-            <FiArrowRight size={15} aria-hidden="true" />
+
+          <button
+            type="button"
+            className="thz-section-action-link"
+            onClick={() => navigateToPlp({})}
+          >
+            <span>View All Materials</span>
+            <FiArrowRight size={16} aria-hidden="true" />
           </button>
         </div>
 
-        {/* Interactive Category Filter Tabs */}
-        {!loading && !error && featuredProducts.length > 0 && (
-          <div
-            className="thz-filter-tabs-wrapper"
-            role="tablist"
-            aria-label="Filter featured materials"
-          >
-            <ul className="thz-filter-tabs">
-              {FILTER_TABS.map((tab) => (
-                <li key={tab.id}>
+        {/* Category Filter Tabs */}
+        {filterTabs.length > 1 && (
+          <div className="thz-filter-tabs" role="tablist" aria-label="Filter featured materials">
+            {filterTabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === tab.key}
+                className={`thz-filter-tab${activeFilter === tab.key ? ' active' : ''}`}
+                onClick={() => setActiveFilter(tab.key)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {error ? (
+          <div className="thz-notice-banner error" role="alert">
+            <span>
+              <strong>Unable to load featured materials.</strong>{' '}
+              {error instanceof Error ? error.message : 'Please check your connection and retry.'}
+            </span>
+            <button
+              type="button"
+              className="thz-btn-secondary"
+              onClick={() => void fetchHomepageData()}
+            >
+              Retry
+            </button>
+          </div>
+        ) : loading ? (
+          <div className="thz-product-grid" aria-label="Loading featured materials">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="thz-skeleton-card" />
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="thz-empty-state">
+            <div className="thz-empty-icon" aria-hidden="true">
+              <FiPackage size={28} />
+            </div>
+            <h3>No featured items in this category</h3>
+            <p>
+              {activeFilter !== 'all'
+                ? 'Browse the complete category catalog to view all available SKUs.'
+                : 'Try adjusting your delivery PIN or explore our full trade catalog.'}
+            </p>
+            <div className="thz-empty-actions">
+              {activeFilter !== 'all' ? (
+                <>
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={activeTabId === tab.id}
-                    className={`thz-filter-tab ${activeTabId === tab.id ? 'active' : ''}`}
-                    onClick={() => setActiveTabId(tab.id)}
+                    className="thz-btn-primary"
+                    onClick={() => navigateToCategory(activeFilter)}
                   >
-                    <span>{tab.label}</span>
+                    Browse Category Catalog
                   </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {loading && <LoadingSkeleton count={4} />}
-
-        {error && <ErrorDisplay message={error} onRetry={fetchFeatured} />}
-
-        {!loading && !error && featuredProducts.length === 0 && (
-          <div className="thz-featured-empty">
-            <p>
-              No featured materials found in current active catalogue.
-            </p>
-          </div>
-        )}
-
-        {!loading && !error && featuredProducts.length > 0 && (
-          <>
-            {displayedProducts.length > 0 ? (
-              <div className="thz-product-grid">
-                {displayedProducts.map((p) => (
-                  <ProductCard key={p.id} product={p} />
-                ))}
-              </div>
-            ) : (
-              <div className="thz-featured-empty">
-                <p style={{ marginBottom: '8px' }}>
-                  No materials found under this quick filter in the featured collection.
-                </p>
+                  <button
+                    type="button"
+                    className="thz-btn-secondary"
+                    onClick={() => setActiveFilter('all')}
+                  >
+                    Show All Featured
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  className="thz-btn-secondary"
-                  onClick={() => setActiveTabId('all')}
+                  className="thz-btn-primary"
+                  onClick={() => navigateToPlp({})}
                 >
-                  Show All Featured Items
+                  Browse Full Catalog
                 </button>
-              </div>
-            )}
-          </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="thz-product-grid">
+            {filteredProducts.map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
         )}
-      </section>
+      </motion.section>
 
-      {/* Commercial B2B Contractor Advantage Section */}
-      <section className="thz-b2b-banner" aria-labelledby="b2b-section-title">
-        <div className="thz-b2b-grid">
-          <div>
-            <span className="thz-b2b-badge">Contractor Advantage</span>
-            <h2 id="b2b-section-title" className="thz-b2b-title">
-              Commercial Wholesale Rates For Trade & Developers
+      {/* 4. Shop by Construction Requirement (backed by live categories) */}
+      {requirementGroups.length > 0 && (
+        <motion.section
+          className="thz-home-section"
+          aria-labelledby="requirement-section-title"
+          {...sectionRevealProps}
+        >
+          <div className="thz-section-header">
+            <div>
+              <span className="thz-section-eyebrow">Project Stages</span>
+              <h2 id="requirement-section-title" className="thz-section-title">
+                Shop by Construction Requirement
+              </h2>
+            </div>
+          </div>
+
+          <div className="thz-requirement-grid">
+            {requirementGroups.map((group) => (
+              <button
+                key={group.slug}
+                type="button"
+                className="thz-requirement-card"
+                onClick={() => navigateToCategory(group.slug)}
+              >
+                <div className="thz-requirement-head">
+                  <span className="thz-requirement-kicker">
+                    <FiLayers size={14} aria-hidden="true" />
+                    <span>{group.categoryName}</span>
+                  </span>
+                  <FiArrowRight className="thz-requirement-arrow" size={16} aria-hidden="true" />
+                </div>
+                <strong className="thz-requirement-title">{group.name}</strong>
+                <p className="thz-requirement-desc">{group.summary}</p>
+              </button>
+            ))}
+          </div>
+        </motion.section>
+      )}
+
+      {/* 5. Delivery & Serviceability Strip */}
+      <motion.section
+        className="thz-home-delivery-band"
+        aria-label="Delivery PIN serviceability and quality compliance"
+        {...sectionRevealProps}
+      >
+        <div className="thz-home-delivery-inner">
+          <div className="thz-home-delivery-copy">
+            <span className="thz-section-eyebrow">Site Serviceability</span>
+            <h2 className="thz-home-delivery-heading">
+              {isServiceable === true && pincode && serviceArea
+                ? `Delivering to PIN ${pincode} · ${serviceArea.name} (${serviceArea.code})`
+                : isServiceable === false && pincode
+                  ? `PIN ${pincode} is outside active delivery coverage`
+                  : 'Check delivery availability for your project PIN'}
             </h2>
-            <p className="thz-b2b-desc">
-              Are you an active civil contractor, structural engineer, or real estate developer?
-              Unlock exclusive wholesale pricing tiers, formal GST tax invoicing, and prioritized
-              dispatch schedules.
+            <p className="thz-home-delivery-subcopy">
+              {isServiceable === true
+                ? 'Live partner stock, regional pricing, and dispatch lead times are active for your PIN.'
+                : 'Enter your 6-digit site PIN to verify regional hub coverage and accurate landed pricing.'}
             </p>
-            <div className="thz-b2b-features-grid">
-              <div className="thz-b2b-feature-pill">
-                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
-                <span>Tier 1-3 Volume Price Discounts</span>
-              </div>
-              <div className="thz-b2b-feature-pill">
-                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
-                <span>100% GST ITC Invoicing</span>
-              </div>
-              <div className="thz-b2b-feature-pill">
-                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
-                <span>Direct Batch Mill Reports</span>
-              </div>
-              <div className="thz-b2b-feature-pill">
-                <FiCheck size={14} aria-hidden="true" style={{ color: '#38BDF8', flexShrink: 0 }} />
-                <span>Dedicated Dispatch Coordinator</span>
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-              <button type="button" className="thz-btn-primary" onClick={() => navigateToPlp({})}>
-                Explore Commercial Materials
-              </button>
-              <button type="button" className="thz-btn-secondary" onClick={openLocationModal}>
-                Check Hub Coverage
-              </button>
-            </div>
           </div>
-
-          <div className="thz-b2b-simulation-box">
-            <div className="thz-b2b-box-title">
-              <FiBarChart2 size={18} aria-hidden="true" style={{ color: '#38BDF8' }} />
-              <span>Volume Tier Economics</span>
-            </div>
-            <p style={{ fontSize: '0.85rem', color: '#cbd5e1' }}>
-              Standard commercial discount structures applied automatically across trade items:
-            </p>
-            <div className="thz-b2b-tier-example">
-              <div className="thz-b2b-tier-row">
-                <span>50 – 199 units / bags</span>
-                <strong>~3% – 5% Trade Discount</strong>
-              </div>
-              <div className="thz-b2b-tier-row">
-                <span>200 – 499 units (Half Load)</span>
-                <strong>~6% – 10% Contractor Margin</strong>
-              </div>
-              <div className="thz-b2b-tier-row">
-                <span>500+ units (Full Trailer)</span>
-                <strong>Direct Mill Wholesale Rate</strong>
-              </div>
-            </div>
-            <p style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>
-              * Discounts dynamically calculate on product detail pages when quantity thresholds are
-              selected.
-            </p>
+          <div className="thz-home-delivery-actions">
+            <button
+              type="button"
+              className="thz-btn-secondary"
+              onClick={openLocationModal}
+            >
+              <FiMapPin size={15} aria-hidden="true" />
+              <span>{pincode ? 'Change Delivery PIN' : 'Set Delivery PIN'}</span>
+            </button>
+            <button
+              type="button"
+              className="thz-btn-primary"
+              onClick={() => navigateToPlp({})}
+            >
+              <span>Browse Materials</span>
+              <FiArrowRight size={15} aria-hidden="true" />
+            </button>
           </div>
         </div>
-      </section>
 
-      {/* How TheHomez Works: 3-Step Fulfillment Flow */}
-      <section className="thz-steps-section" aria-labelledby="steps-section-title">
+        <details className="thz-home-compliance-details">
+          <summary>Quality Standards, Weighbridge Verification &amp; GST Invoicing</summary>
+          <div className="thz-home-compliance-body">
+            <p>
+              Every dispatch is accompanied by batch-level Mill Test Certificates (MTC) where
+              applicable and computerized weighbridge slips for bulk steel and aggregates.
+            </p>
+            <p>
+              All catalog prices are displayed transparent of GST for verified Input Tax Credit
+              (ITC) reconciliation on B2B and trade invoices.
+            </p>
+          </div>
+        </details>
+      </motion.section>
+
+      {/* 6. Why Source from TheHomez + Commercial Supply */}
+      <motion.section
+        className="thz-trust-section"
+        aria-labelledby="trust-section-title"
+        {...sectionRevealProps}
+      >
         <div className="thz-section-header">
-          <span className="thz-section-eyebrow">Direct Fulfillment Model</span>
-          <h2 id="steps-section-title" className="thz-section-title">
-            How TheHomez Works
-          </h2>
-          <p className="thz-section-desc">
-            From local batch allocation to jobsite delivery in 3 streamlined steps.
+          <div>
+            <span className="thz-section-eyebrow">Trade Assurance</span>
+            <h2 id="trust-section-title" className="thz-section-title">
+              Built for Reliable Site Procurement
+            </h2>
+          </div>
+        </div>
+
+        <div className="thz-trust-grid">
+          <div className="thz-trust-card">
+            <div className="thz-trust-icon" aria-hidden="true">
+              <FiShield size={22} />
+            </div>
+            <h3>Verified Material Batches</h3>
+            <p>
+              Primary steel, BIS-certified cement, and MEP supplies sourced from authorised
+              regional distribution hubs.
+            </p>
+          </div>
+
+          <div className="thz-trust-card">
+            <div className="thz-trust-icon" aria-hidden="true">
+              <FiFileText size={22} />
+            </div>
+            <h3>Transparent GST Pricing</h3>
+            <p>
+              Clear unit pricing per bag, tonne, or length with GST-compliant tax invoicing for
+              contractors and builders.
+            </p>
+          </div>
+
+          <div className="thz-trust-card">
+            <div className="thz-trust-icon" aria-hidden="true">
+              <FiTruck size={22} />
+            </div>
+            <h3>Scheduled Site Dispatch</h3>
+            <p>
+              PIN-level partner inventory verification and dedicated heavy-freight scheduling for
+              active construction zones.
+            </p>
+          </div>
+        </div>
+      </motion.section>
+
+      <motion.section
+        className="thz-b2b-banner"
+        aria-labelledby="b2b-banner-title"
+        {...sectionRevealProps}
+      >
+        <div className="thz-b2b-banner-copy">
+          <span className="thz-b2b-badge">
+            <FiCheckCircle size={13} aria-hidden="true" />
+            <span>Commercial Wholesale Rates · Contractor Supply</span>
+          </span>
+          <h2 id="b2b-banner-title">Planning Multi-Stage Site Deliveries?</h2>
+          <p>
+            Browse volume-tiered SKUs, save multiple project site addresses, and validate landed
+            availability by PIN before checkout.
           </p>
-        </div>
-        <div className="thz-steps-grid">
-          <div className="thz-step-card">
-            <div className="thz-step-badge">1</div>
-            <h3 className="thz-step-card-title">Set Jobsite Location</h3>
-            <p className="thz-step-card-desc">
-              Enter your 6-digit postal code to load hyper-local hub inventory, available batch
-              counts, and accurate delivery transit windows for your exact zone.
-            </p>
-          </div>
-          <div className="thz-step-card">
-            <div className="thz-step-badge">2</div>
-            <h3 className="thz-step-card-title">Configure Specs & Volume Tiers</h3>
-            <p className="thz-step-card-desc">
-              Choose exact rebar diameters, cement grades, or block dimensions. Scale unit
-              quantities to automatically unlock discounted wholesale price tiers.
-            </p>
-          </div>
-          <div className="thz-step-card">
-            <div className="thz-step-badge">3</div>
-            <h3 className="thz-step-card-title">Direct Hub Dispatch</h3>
-            <p className="thz-step-card-desc">
-              Orders dispatch from our certified regional hubs with computerized weighbridge slips,
-              mill test certificates, and dedicated jobsite offloading transport.
-            </p>
+          <div className="thz-b2b-actions">
+            <button
+              type="button"
+              className="thz-hero-btn-primary"
+              onClick={() => navigateToPlp({})}
+            >
+              <span>Explore Trade Catalog</span>
+              <FiArrowRight size={16} aria-hidden="true" />
+            </button>
           </div>
         </div>
-      </section>
+      </motion.section>
     </div>
   );
 };

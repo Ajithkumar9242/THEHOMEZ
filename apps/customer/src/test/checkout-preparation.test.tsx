@@ -207,4 +207,39 @@ describe('CheckoutPreparationView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Browse Materials' }));
     expect(mocks.navigateToUrl).toHaveBeenCalledWith('/products');
   });
+
+  it('auto-populates recipient phone from profile, validates optional override, and pre-fills AddressFormModal', async () => {
+    mocks.authorizedFetch.mockImplementation(async (path: string) => {
+      if (path === '/cart') return json(cart());
+      if (path === '/customer/addresses') return json([address]);
+      if (path === '/customer/profile') {
+        return json({
+          name: 'A Customer',
+          phone: '+919111222333',
+          email: null,
+          preferredPincode: null,
+          status: 'ACTIVE',
+          customerSegment: 'B2C',
+          lastLoginAt: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        });
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+
+    render(<CheckoutPreparationView />);
+    await waitFor(() => expect(screen.getAllByText('+919111222333').length).toBeGreaterThan(0));
+
+    // Open Add Delivery Address modal and verify Recipient Phone is pre-populated from profile
+    fireEvent.click(screen.getByRole('button', { name: /Add Delivery Address/i }));
+    expect(screen.getByLabelText(/Recipient Phone/i)).toHaveValue('+919111222333');
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+    // Toggle alternate recipient phone and test invalid phone validation
+    fireEvent.click(screen.getByRole('button', { name: /Use a different recipient phone/i }));
+    fireEvent.change(screen.getByLabelText(/Alternate recipient phone/i), { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare Checkout Snapshot' }));
+    expect(await screen.findByText(/Enter a valid 10-digit Indian mobile or E.164 phone number/i)).toBeInTheDocument();
+  });
 });

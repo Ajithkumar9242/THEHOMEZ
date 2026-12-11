@@ -102,6 +102,7 @@ export interface ICustomerProfileDto {
   email: string | null;
   status: UserStatus;
   customerSegment: 'B2B' | 'B2C';
+  preferredPincode?: string | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -110,9 +111,11 @@ export interface ICustomerProfileDto {
 export interface IUpdateCustomerProfileDto {
   name?: string | null;
   email?: string | null;
+  preferredPincode?: string | null;
 }
 
 const EMAIL_FORMAT_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const PINCODE_FORMAT_REGEX = /^\d{6}$/;
 
 export const updateCustomerProfileSchema = z
   .object({
@@ -143,11 +146,26 @@ export const updateCustomerProfileSchema = z
           (val.length <= 254 && EMAIL_FORMAT_REGEX.test(val)),
         'Please enter a valid email address',
       ),
+    preferredPincode: z
+      .union([z.string(), z.null()])
+      .optional()
+      .transform((val) => {
+        if (val === undefined || val === null) return val;
+        const trimmed = val.trim();
+        return trimmed.length === 0 ? null : trimmed;
+      })
+      .refine(
+        (val) => val === undefined || val === null || PINCODE_FORMAT_REGEX.test(val),
+        'PIN code must be a valid 6-digit Indian postal code',
+      ),
   })
   .strict()
   .refine(
-    (data) => data.name !== undefined || data.email !== undefined,
-    'At least one profile field (name or email) must be provided',
+    (data) =>
+      data.name !== undefined ||
+      data.email !== undefined ||
+      data.preferredPincode !== undefined,
+    'At least one profile field (name, email, or preferredPincode) must be provided',
   );
 
 export type UpdateCustomerProfileInput = z.infer<typeof updateCustomerProfileSchema>;

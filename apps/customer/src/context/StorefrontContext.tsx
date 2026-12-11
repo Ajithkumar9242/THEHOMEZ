@@ -15,6 +15,7 @@ import React, {
   useMemo,
   useCallback,
   useEffect,
+  useRef,
 } from 'react';
 import { STOREFRONT_SORT_OPTIONS } from '@thehomez/shared-types';
 import type {
@@ -23,6 +24,7 @@ import type {
   StorefrontSortOption,
 } from '@thehomez/shared-types';
 import { StorefrontClient } from '../api/storefront-client.js';
+import { ProfileClient } from '../api/profile-client.js';
 import { useOptionalAuthContext } from '../components/auth/AuthUiContext.js';
 import {
   ACCOUNT_ROUTE_PATH,
@@ -287,14 +289,79 @@ export interface StorefrontContextValue {
   navigateToUrl: (url: string, options?: { replace?: boolean }) => void;
 }
 
+const DELIVERY_PIN_STORAGE_KEY = 'thehomez.customer.deliveryPincode';
+const DELIVERY_META_STORAGE_KEY = 'thehomez.customer.deliveryLocationMeta';
+const PIN_REGEX = /^\d{6}$/;
+
+type StoredDeliveryMeta = {
+  pincode: string;
+  isServiceable: boolean | null;
+  serviceArea: ServiceAreaSummary | null;
+};
+
+function readStoredDeliveryLocation(): StoredDeliveryMeta {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { pincode: '', isServiceable: null, serviceArea: null };
+  }
+  try {
+    const pin = window.localStorage.getItem(DELIVERY_PIN_STORAGE_KEY)?.trim() ?? '';
+    if (!PIN_REGEX.test(pin)) {
+      return { pincode: '', isServiceable: null, serviceArea: null };
+    }
+    const rawMeta = window.localStorage.getItem(DELIVERY_META_STORAGE_KEY);
+    if (rawMeta) {
+      const parsed = JSON.parse(rawMeta) as Partial<StoredDeliveryMeta>;
+      if (parsed.pincode === pin) {
+        return {
+          pincode: pin,
+          isServiceable: typeof parsed.isServiceable === 'boolean' ? parsed.isServiceable : null,
+          serviceArea: parsed.serviceArea ?? null,
+        };
+      }
+    }
+    return { pincode: pin, isServiceable: null, serviceArea: null };
+  } catch {
+    return { pincode: '', isServiceable: null, serviceArea: null };
+  }
+}
+
+function writeStoredDeliveryLocation(
+  pin: string | null,
+  serviceable: boolean | null,
+  area: ServiceAreaSummary | null,
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!pin || !PIN_REGEX.test(pin)) {
+      window.localStorage.removeItem(DELIVERY_PIN_STORAGE_KEY);
+      window.localStorage.removeItem(DELIVERY_META_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(DELIVERY_PIN_STORAGE_KEY, pin);
+    window.localStorage.setItem(
+      DELIVERY_META_STORAGE_KEY,
+      JSON.stringify({ pincode: pin, isServiceable: serviceable, serviceArea: area }),
+    );
+  } catch {
+    /* Storage is optional in private browsing. */
+  }
+}
+
 const StorefrontContext = createContext<StorefrontContextValue | null>(null);
 
 export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const auth = useOptionalAuthContext();
+  const initialStoredLocation = useMemo(() => readStoredDeliveryLocation(), []);
 
-  const [pincode, setPincode] = useState<string | null>(null);
-  const [serviceArea, setServiceArea] = useState<ServiceAreaSummary | null>(null);
-  const [isServiceable, setIsServiceable] = useState<boolean | null>(null);
+  const [pincode, setPincode] = useState<string | null>(
+    initialStoredLocation.pincode || null,
+  );
+  const [serviceArea, setServiceArea] = useState<ServiceAreaSummary | null>(
+    initialStoredLocation.serviceArea,
+  );
+  const [isServiceable, setIsServiceable] = useState<boolean | null>(
+    initialStoredLocation.isServiceable,
+  );
   const [isLocationModalOpen, setIsLocationModalOpen] = useState<boolean>(false);
 
   const hasB2BRole = Boolean(auth?.isAuthenticated && auth.user?.roles?.includes('B2B_CUSTOMER'));
@@ -322,7 +389,10 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [selectedOrderNumber, setSelectedOrderNumber] = useState<string | null>(
     initialRoute.orderNumber ?? null,
   );
-  const [plpFilters, setPlpFilters] = useState<IStorefrontProductQuery>(initialRoute.filters);
+  const [plpFilters, setPlpFilters] = useState<IStorefrontProductQuery>(() => ({
+    ...initialRoute.filters,
+    ...(initialStoredLocation.pincode ? { pincode: initialStoredLocation.pincode } : {}),
+  }));
   const [searchQueryText, setSearchQueryText] = useState<string>(initialRoute.searchQuery);
 
   // Synchronize Browser History & Popstate (Back / Forward)
@@ -385,28 +455,115 @@ export const StorefrontProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
   }, [authFetch, authUserId]);
 
-  const setPincodeResult = useCallback(
+  const profileClient = useMemo(() => {
+    if (!authFetch || !authUserId) return null;
+    return new ProfileClient({ fetchWithAuth: authFetch });
+  }, [authFetch, authUserId]);
+
+  const applyResolvedPin = useCallback(
     (pin: string, serviceable: boolean, area?: ServiceAreaSummary) => {
+      const normalizedArea = serviceable && area ? area : null;
       setPincode(pin);
       setIsServiceable(serviceable);
-      setServiceArea(serviceable && area ? area : null);
-      // Update filters with pincode
+      setServiceArea(normalizedArea);
       setPlpFilters((prev) => ({ ...prev, pincode: pin }));
+      writeStoredDeliveryLocation(pin, serviceable, normalizedArea);
     },
     [],
+  );
+
+  // Hydrate initial stored PIN serviceability if cached without serviceability status
+  useEffect(() => {
+    const pin = initialStoredLocation.pincode;
+    if (!pin || initialStoredLocation.isServiceable !== null) return;
+    let cancelled = false;
+    void apiClient
+      .checkPincode(pin)
+      .then((res) => {
+        if (cancelled) return;
+        applyResolvedPin(res.pincode, Boolean(res.serviceable), res.serviceArea ?? undefined);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, applyResolvedPin, initialStoredLocation]);
+
+  // Reconcile guest local PIN with authenticated customer's saved profile PIN.
+  // Precedence rule:
+  // 1) If the customer already has a saved `preferredPincode` on their profile, keep it (never silently overwrite).
+  // 2) Otherwise, if the user selected a guest PIN locally, persist it to their profile.
+  const reconciledUserIdRef = useRef<string | null>(null);
+  const pincodeRef = useRef<string | null>(pincode);
+  pincodeRef.current = pincode;
+
+  useEffect(() => {
+    if (!authUserId || !profileClient) {
+      reconciledUserIdRef.current = null;
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location?.pathname === ACCOUNT_ROUTE_PATH) {
+      return;
+    }
+    if (reconciledUserIdRef.current === authUserId) return;
+    reconciledUserIdRef.current = authUserId;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const profile = await profileClient.getProfile();
+        if (cancelled) return;
+        const savedPin = profile.preferredPincode;
+        const localPin = pincodeRef.current;
+
+        if (savedPin && PIN_REGEX.test(savedPin)) {
+          if (savedPin !== localPin) {
+            const check = await apiClient.checkPincode(savedPin).catch(() => null);
+            if (cancelled) return;
+            applyResolvedPin(
+              savedPin,
+              check ? Boolean(check.serviceable) : false,
+              check?.serviceArea ?? undefined,
+            );
+          }
+        } else if (localPin && PIN_REGEX.test(localPin)) {
+          await profileClient.updateProfile({ preferredPincode: localPin }).catch(() => undefined);
+        }
+      } catch {
+        // Profile fetch may be unavailable in isolated unit tests; keep local PIN intact.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUserId, profileClient, apiClient, applyResolvedPin]);
+
+  const setPincodeResult = useCallback(
+    (pin: string, serviceable: boolean, area?: ServiceAreaSummary) => {
+      applyResolvedPin(pin, serviceable, area);
+      if (profileClient && PIN_REGEX.test(pin)) {
+        void profileClient.updateProfile({ preferredPincode: pin }).catch(() => undefined);
+      }
+    },
+    [applyResolvedPin, profileClient],
   );
 
   const clearPincode = useCallback(() => {
     setPincode(null);
     setServiceArea(null);
     setIsServiceable(null);
+    writeStoredDeliveryLocation(null, null, null);
     setPlpFilters((prev) => {
       const next = { ...prev };
       delete next.pincode;
       delete next.inStockOnly;
       return next;
     });
-  }, []);
+    if (profileClient) {
+      void profileClient.updateProfile({ preferredPincode: null }).catch(() => undefined);
+    }
+  }, [profileClient]);
 
   const openLocationModal = useCallback(() => setIsLocationModalOpen(true), []);
   const closeLocationModal = useCallback(() => setIsLocationModalOpen(false), []);

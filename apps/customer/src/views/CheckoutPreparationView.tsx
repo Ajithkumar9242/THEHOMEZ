@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ICartValidationResultDto,
-  ICheckoutSessionDto,
-  ICreateCustomerAddressDto,
-  ICustomerAddressDto,
-  IUpdateCustomerAddressDto,
+import {
+  E164_PHONE_REGEX,
+  type ICartValidationResultDto,
+  type ICheckoutSessionDto,
+  type ICreateCustomerAddressDto,
+  type ICustomerAddressDto,
+  type IUpdateCustomerAddressDto,
 } from '@thehomez/shared-types';
 import {
   FiAlertCircle,
@@ -22,10 +23,12 @@ import {
 import { AddressApiError, AddressClient } from '../api/address-client.js';
 import { CartApiError, CartClient } from '../api/cart-client.js';
 import { CheckoutApiError, CheckoutClient } from '../api/checkout-client.js';
+import { ProfileClient } from '../api/profile-client.js';
 import { clearStoredGuestCartToken, getStoredGuestCartToken } from '../api/guest-cart-session.js';
 import {
   AddressFormModal,
   mapServerValidationErrors,
+  normalizeAddressPhone,
   type AddressFormErrors,
 } from '../components/addresses/index.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -49,9 +52,14 @@ export const CheckoutPreparationView: React.FC = () => {
   const addresses = useMemo(() => new AddressClient({ fetchWithAuth: authorizedFetch }), [authorizedFetch]);
   const cartApi = useMemo(() => new CartClient({ fetchWithAuth: authorizedFetch }), [authorizedFetch]);
   const checkout = useMemo(() => new CheckoutClient({ fetchWithAuth: authorizedFetch }), [authorizedFetch]);
+  const profileApi = useMemo(() => new ProfileClient({ fetchWithAuth: authorizedFetch }), [authorizedFetch]);
 
   const [savedAddresses, setSavedAddresses] = useState<ICustomerAddressDto[]>([]);
   const [localCart, setLocalCart] = useState<ICartValidationResultDto['cart'] | null>(null);
+  const [accountPhone, setAccountPhone] = useState<string>(() => user?.phone ?? '');
+  const [useDifferentRecipientPhone, setUseDifferentRecipientPhone] = useState(false);
+  const [recipientPhoneOverride, setRecipientPhoneOverride] = useState('');
+  const [recipientPhoneError, setRecipientPhoneError] = useState<string | null>(null);
   const [selectedAddress, setSelectedAddress] = useState('');
   const [validation, setValidation] = useState<ICartValidationResultDto | null>(null);
   const [session, setSession] = useState<ICheckoutSessionDto | null>(null);
@@ -73,6 +81,17 @@ export const CheckoutPreparationView: React.FC = () => {
   cartCtxRef.current = cartCtx;
 
   const cart = cartCtx?.cart ?? localCart;
+
+  const normalizedOverridePhone = useMemo(() => {
+    if (!useDifferentRecipientPhone) return null;
+    const trimmed = recipientPhoneOverride.trim();
+    if (!trimmed) return '';
+    return normalizeAddressPhone(trimmed);
+  }, [useDifferentRecipientPhone, recipientPhoneOverride]);
+
+  const effectiveRecipientPhone = useDifferentRecipientPhone
+    ? (normalizedOverridePhone ?? '')
+    : accountPhone;
 
   const setSyncedCart = useCallback((nextCart: ICartValidationResultDto['cart'] | null) => {
     setLocalCart(nextCart);
@@ -129,12 +148,18 @@ export const CheckoutPreparationView: React.FC = () => {
       const sessionId = new URLSearchParams(window.location.search).get('session');
       await ensureGuestCartMigrated();
       const ctx = cartCtxRef.current;
-      const [freshCart, freshAddresses, restoredSession] = await Promise.all([
+      const [freshCart, freshAddresses, restoredSession, profile] = await Promise.all([
         ctx?.loadCart ? ctx.loadCart().then(() => null).catch(() => cartApi.getCart()) : cartApi.getCart(),
         addresses.listAddresses(signal),
         sessionId ? checkout.getSession(sessionId).catch(() => null) : Promise.resolve(null),
+        profileApi.getProfile(signal).catch(() => null),
       ]);
       if (signal?.aborted) return;
+      if (profile?.phone) {
+        setAccountPhone(profile.phone);
+      } else if (user?.phone) {
+        setAccountPhone(user.phone);
+      }
       if (freshCart) {
         setLocalCart(freshCart);
       }
@@ -240,6 +265,14 @@ export const CheckoutPreparationView: React.FC = () => {
 
   const handlePrepare = async () => {
     if (busy || inFlight.current || !selected) return;
+    if (useDifferentRecipientPhone) {
+      const normalized = normalizedOverridePhone ?? '';
+      if (!normalized || !E164_PHONE_REGEX.test(normalized)) {
+        setRecipientPhoneError('Enter a valid 10-digit Indian mobile or E.164 phone number (e.g. +919876543210).');
+        return;
+      }
+      setRecipientPhoneError(null);
+    }
     if (session && !activeSession) {
       keyRef.current = null;
       try {
@@ -491,7 +524,7 @@ export const CheckoutPreparationView: React.FC = () => {
 
       <div className="thz-checkout-grid">
         <div className="thz-checkout-main">
-          {/* Customer Profile Card */}
+          {/* Customer Profile & Recipient Phone Card */}
           <section className="thz-checkout-card" aria-labelledby="thz-checkout-customer">
             <div className="thz-checkout-card-head">
               <h2 id="thz-checkout-customer">
@@ -502,8 +535,115 @@ export const CheckoutPreparationView: React.FC = () => {
             </div>
             <div className="thz-checkout-customer-row">
               <strong>Signed-in customer</strong>
-              <span>{user?.phone}</span>
+              <span>{accountPhone || 'Phone unavailable'}</span>
             </div>
+
+            {accountPhone ? (
+              <div className="thz-checkout-recipient-phone">
+                <div className="thz-checkout-recipient-head">
+                  <span>
+                    Delivery recipient phone:{' '}
+                    <strong>{effectiveRecipientPhone || accountPhone}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="thz-breadcrumb-btn"
+                    onClick={() => {
+                      setUseDifferentRecipientPhone((prev) => {
+                        const next = !prev;
+                        if (!next) {
+                          setRecipientPhoneOverride('');
+                          setRecipientPhoneError(null);
+                        }
+                        return next;
+                      });
+                    }}
+                  >
+                    {useDifferentRecipientPhone ? 'Use account phone' : 'Use a different recipient phone'}
+                  </button>
+                </div>
+
+                {useDifferentRecipientPhone && (
+                  <div className="thz-checkout-override-box">
+                    <label htmlFor="thz-checkout-recipient-override" className="thz-form-label">
+                      Alternate recipient phone
+                    </label>
+                    <input
+                      id="thz-checkout-recipient-override"
+                      type="tel"
+                      inputMode="tel"
+                      className={`thz-form-input thz-mono${recipientPhoneError ? ' error' : ''}`}
+                      placeholder="+919876543210 or 9876543210"
+                      value={recipientPhoneOverride}
+                      onChange={(e) => {
+                        setRecipientPhoneOverride(e.target.value);
+                        if (recipientPhoneError) setRecipientPhoneError(null);
+                      }}
+                      aria-invalid={recipientPhoneError ? 'true' : undefined}
+                    />
+                    {recipientPhoneError ? (
+                      <p className="thz-form-error" role="alert">
+                        {recipientPhoneError}
+                      </p>
+                    ) : (
+                      <p className="thz-form-helper">
+                        E.164 (+919876543210) or 10-digit Indian mobile. Pre-fills new delivery addresses.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="thz-checkout-empty-box" style={{ marginTop: '12px' }}>
+                <p>No account phone number is available on your profile.</p>
+                <div className="thz-checkout-empty-actions">
+                  <button
+                    type="button"
+                    className="thz-btn-secondary"
+                    onClick={() => {
+                      if (typeof storefront.navigateToAccount === 'function') {
+                        storefront.navigateToAccount();
+                      } else {
+                        navigateToUrl('/account');
+                      }
+                    }}
+                  >
+                    Open My Profile
+                  </button>
+                  <button
+                    type="button"
+                    className="thz-btn-primary"
+                    onClick={() => setUseDifferentRecipientPhone(true)}
+                  >
+                    Enter Delivery Phone
+                  </button>
+                </div>
+                {useDifferentRecipientPhone && (
+                  <div className="thz-checkout-override-box">
+                    <label htmlFor="thz-checkout-recipient-override" className="thz-form-label">
+                      Delivery recipient phone
+                    </label>
+                    <input
+                      id="thz-checkout-recipient-override"
+                      type="tel"
+                      inputMode="tel"
+                      className={`thz-form-input thz-mono${recipientPhoneError ? ' error' : ''}`}
+                      placeholder="+919876543210 or 9876543210"
+                      value={recipientPhoneOverride}
+                      onChange={(e) => {
+                        setRecipientPhoneOverride(e.target.value);
+                        if (recipientPhoneError) setRecipientPhoneError(null);
+                      }}
+                    />
+                    {recipientPhoneError ? (
+                      <p className="thz-form-error" role="alert">
+                        {recipientPhoneError}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Delivery Address Selection Card */}
@@ -753,6 +893,7 @@ export const CheckoutPreparationView: React.FC = () => {
         isOpen={addressModalOpen}
         mode="create"
         initialAddress={null}
+        defaultPhone={effectiveRecipientPhone || null}
         isFirstAddress={savedAddresses.length === 0}
         isSaving={isSavingAddress}
         serverError={addressFormError}

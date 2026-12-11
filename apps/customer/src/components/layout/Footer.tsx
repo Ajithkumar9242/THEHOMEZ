@@ -4,35 +4,59 @@
  */
 
 import React from 'react';
-import { FiHome } from 'react-icons/fi';
+import {
+  FiArrowRight,
+  FiCheckCircle,
+  FiFileText,
+  FiHome,
+  FiMapPin,
+  FiShield,
+} from 'react-icons/fi';
 import { useStorefront } from '../../context/StorefrontContext.js';
 
 export const Footer: React.FC = () => {
-  const { navigateToHome, navigateToPlp, navigateToCategory, openLocationModal } = useStorefront();
+  const {
+    navigateToHome,
+    navigateToPlp,
+    navigateToCategory,
+    navigateToAccount,
+    navigateToOrders,
+    navigateToAddresses,
+    openLocationModal,
+  } = useStorefront();
 
   return (
     <footer className="thz-footer" role="contentinfo">
       <div className="thz-footer-grid">
         {/* Brand & Hub Info */}
-        <div className="thz-footer-col">
-          <div className="thz-footer-brand-title">
-            <FiHome size={20} aria-hidden="true" />
-            <span>TheHomez</span>
-          </div>
+        <div className="thz-footer-col thz-footer-brand-col">
+          <button
+            type="button"
+            className="thz-footer-brand-btn"
+            onClick={navigateToHome}
+            aria-label="TheHomez Home"
+          >
+            <span className="thz-logo-mark" aria-hidden="true">
+              <FiHome size={18} />
+            </span>
+            <span className="thz-footer-brand-name">TheHomez</span>
+            <span className="thz-logo-badge">TRADE</span>
+          </button>
           <p className="thz-footer-brand-desc">
             Direct-from-hub construction materials marketplace. Supplying primary steel, certified
             cement, masonry, plumbing, and electrical materials across Bengaluru with weighbridge
             guarantee.
           </p>
           <div className="thz-footer-hub-badge">
-            <span style={{ color: '#22c55e' }}>●</span>
+            <span className="thz-footer-status-dot" aria-hidden="true" />
+            <FiMapPin size={14} aria-hidden="true" />
             <span>Bengaluru Central Fulfillment Hub • Active Dispatch</span>
           </div>
         </div>
 
-        {/* Divisions & Materials */}
+        {/* Shop by Category */}
         <div className="thz-footer-col">
-          <h3 className="thz-footer-heading">Material Divisions</h3>
+          <h3 className="thz-footer-heading">Shop by Category</h3>
           <ul className="thz-footer-links-list">
             <li>
               <button
@@ -40,7 +64,7 @@ export const Footer: React.FC = () => {
                 className="thz-footer-link-btn"
                 onClick={() => navigateToCategory('structural-steel')}
               >
-                Structural Steel & TMT Rebars
+                Structural Steel
               </button>
             </li>
             <li>
@@ -49,7 +73,16 @@ export const Footer: React.FC = () => {
                 className="thz-footer-link-btn"
                 onClick={() => navigateToCategory('cement-concrete')}
               >
-                Cement & Ready-Mix
+                Cement &amp; Concrete
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                className="thz-footer-link-btn"
+                onClick={() => navigateToCategory('masonry-blocks')}
+              >
+                Masonry &amp; Bricks
               </button>
             </li>
             <li>
@@ -58,7 +91,7 @@ export const Footer: React.FC = () => {
                 className="thz-footer-link-btn"
                 onClick={() => navigateToCategory('plumbing-sanitary')}
               >
-                Plumbing & Drainage
+                Plumbing &amp; Sanitary
               </button>
             </li>
             <li>
@@ -67,85 +100,75 @@ export const Footer: React.FC = () => {
                 className="thz-footer-link-btn"
                 onClick={() => navigateToCategory('electrical')}
               >
-                Electrical & Wiring
+                Electrical
               </button>
             </li>
             <li>
               <button
                 type="button"
-                className="thz-footer-link-btn"
+                className="thz-footer-link-btn thz-footer-link-accent"
                 onClick={() => navigateToPlp({})}
               >
-                Full Material Catalogue →
+                <span>All Materials</span>
+                <FiArrowRight size={14} aria-hidden="true" />
               </button>
             </li>
           </ul>
         </div>
 
-        {/* Contractor Trade Services */}
+        {/* Account & Orders */}
         <div className="thz-footer-col">
-          <h3 className="thz-footer-heading">Commercial Trade</h3>
+          <h3 className="thz-footer-heading">Account &amp; Orders</h3>
           <ul className="thz-footer-links-list">
             <li>
-              <button
-                type="button"
-                className="thz-footer-link-btn"
-                onClick={() => navigateToPlp({})}
-              >
-                Wholesale Volume Pricing
+              <button type="button" className="thz-footer-link-btn" onClick={navigateToAccount}>
+                My Profile
+              </button>
+            </li>
+            <li>
+              <button type="button" className="thz-footer-link-btn" onClick={navigateToOrders}>
+                My Orders
+              </button>
+            </li>
+            <li>
+              <button type="button" className="thz-footer-link-btn" onClick={navigateToAddresses}>
+                Saved Addresses
               </button>
             </li>
             <li>
               <button type="button" className="thz-footer-link-btn" onClick={openLocationModal}>
-                Check Hub Serviceability
+                Delivery PIN Serviceability
               </button>
-            </li>
-            <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                GST Input Tax Credit (ITC)
-              </span>
-            </li>
-            <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                Mill Test Certificates (MTC)
-              </span>
-            </li>
-            <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                Jobsite Tipper Logistics
-              </span>
             </li>
           </ul>
         </div>
 
-        {/* Quality Standards & Governance */}
+        {/* Support & Legal */}
         <div className="thz-footer-col">
-          <h3 className="thz-footer-heading">Standards & Quality</h3>
+          <h3 className="thz-footer-heading">Support &amp; Legal</h3>
           <ul className="thz-footer-links-list">
             <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                IS 1786: Fe 550D Rebars
+              <span className="thz-footer-static-item">
+                Bengaluru Regional Fulfillment &amp; Logistics Network
               </span>
             </li>
             <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                IS 12269: OPC 53 Cement
+              <span className="thz-footer-pending-item" aria-disabled="true">
+                <span>About TheHomez</span>
+                <span className="thz-footer-pending-tag">Pending</span>
               </span>
             </li>
             <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                IS 2185: AAC Blocks
+              <span className="thz-footer-pending-item" aria-disabled="true">
+                <span>Terms of Use</span>
+                <span className="thz-footer-pending-tag">Pending</span>
               </span>
             </li>
             <li>
-              <span className="thz-footer-link-btn" style={{ cursor: 'default' }}>
-                Zero Weight Discrepancy
+              <span className="thz-footer-pending-item" aria-disabled="true">
+                <span>Privacy Policy</span>
+                <span className="thz-footer-pending-tag">Pending</span>
               </span>
-            </li>
-            <li>
-              <button type="button" className="thz-footer-link-btn" onClick={navigateToHome}>
-                Storefront Home
-              </button>
             </li>
           </ul>
         </div>
@@ -153,18 +176,27 @@ export const Footer: React.FC = () => {
 
       {/* Bottom Row */}
       <div className="thz-footer-bottom-row">
-        <div>
+        <div className="thz-footer-copyright">
           <strong>
             © {new Date().getFullYear()} TheHomez Commercial Marketplace. All rights reserved.
           </strong>
-          <p style={{ marginTop: '4px', color: '#64748b' }}>
-            Bengaluru Regional Fulfillment & Logistics Network • Central Hub
+          <p className="thz-footer-subcopy">
+            Bengaluru Central Hub • Direct-from-Hub Trade Storefront
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <span className="thz-compliance-pill">✓ BIS Certified Suppliers</span>
-          <span className="thz-compliance-pill">✓ GST Invoiced</span>
-          <span className="thz-compliance-pill">✓ WCAG 2.1 AA Accessible</span>
+        <div className="thz-footer-compliance-row">
+          <span className="thz-compliance-pill">
+            <FiShield size={13} aria-hidden="true" />
+            <span>BIS Certified Suppliers</span>
+          </span>
+          <span className="thz-compliance-pill">
+            <FiFileText size={13} aria-hidden="true" />
+            <span>GST Invoiced</span>
+          </span>
+          <span className="thz-compliance-pill">
+            <FiCheckCircle size={13} aria-hidden="true" />
+            <span>WCAG 2.1 AA Accessible</span>
+          </span>
         </div>
       </div>
     </footer>

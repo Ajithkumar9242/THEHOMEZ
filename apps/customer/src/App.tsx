@@ -10,7 +10,7 @@
  * - Minimalist footer
  */
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import type { AuthClient } from './api/auth-client.js';
 import { AuthProvider, useAuth } from './context/AuthContext.js';
@@ -18,6 +18,7 @@ import { ThemeProvider } from './context/ThemeContext.js';
 import { StorefrontProvider, useStorefront } from './context/StorefrontContext.js';
 import { CartProvider } from './context/CartContext.js';
 import { Header } from './components/layout/Header.js';
+import { CategorySidebar } from './components/layout/CategorySidebar.js';
 import { MobileBottomNav } from './components/layout/MobileBottomNav.js';
 import { Footer } from './components/layout/Footer.js';
 import { LocationModal } from './components/location/LocationModal.js';
@@ -180,6 +181,8 @@ const MainRouter: React.FC = () => {
 };
 
 export const App: React.FC<AppProps> = ({ authClient, skipInitialRestore = false }) => {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
   return (
     <MotionConfig reducedMotion="user">
       <ThemeProvider>
@@ -187,14 +190,25 @@ export const App: React.FC<AppProps> = ({ authClient, skipInitialRestore = false
           <StorefrontProvider>
             <CartProvider>
               <div className="thz-app-container">
-                <Header />
+                <Header
+                  onOpenCategoryDrawer={() => setSidebarOpen(true)}
+                  isCategoryDrawerOpen={sidebarOpen}
+                />
                 <SessionNoticeBanner />
                 <LocationPromptBanner />
-                <MainRouter />
+                <div className="thz-shell-layout">
+                  <CategorySidebar
+                    mobileOpen={sidebarOpen}
+                    onCloseMobile={() => setSidebarOpen(false)}
+                  />
+                  <div className="thz-shell-main">
+                    <MainRouter />
+                    <Footer />
+                  </div>
+                </div>
                 <CartDrawer />
                 <CustomerAuthModal />
                 <LocationModal />
-                <Footer />
                 <MobileBottomNav />
               </div>
             </CartProvider>

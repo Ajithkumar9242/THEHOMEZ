@@ -35,6 +35,13 @@ function extractCustomerName(user: IUserDocument): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function extractPreferredPincode(user: IUserDocument): string | null {
+  const raw = user.metadata?.preferredPincode;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return /^\d{6}$/.test(trimmed) ? trimmed : null;
+}
+
 function toCustomerProfileDto(user: IUserDocument): ICustomerProfileDto {
   const roles = Array.isArray(user.roles) ? user.roles : [];
   const customerSegment = roles.includes('B2B_CUSTOMER') ? 'B2B' : 'B2C';
@@ -43,6 +50,7 @@ function toCustomerProfileDto(user: IUserDocument): ICustomerProfileDto {
     name: extractCustomerName(user),
     phone: user.phone,
     email: user.email ?? null,
+    preferredPincode: extractPreferredPincode(user),
     status: user.status,
     customerSegment,
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
@@ -104,6 +112,14 @@ export class CustomerProfileService {
         unsetFields.email = 1;
       } else {
         setFields.email = input.email;
+      }
+    }
+
+    if (input.preferredPincode !== undefined) {
+      if (input.preferredPincode === null) {
+        unsetFields['metadata.preferredPincode'] = 1;
+      } else {
+        setFields['metadata.preferredPincode'] = input.preferredPincode;
       }
     }
 

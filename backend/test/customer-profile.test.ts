@@ -278,4 +278,34 @@ describe('Phase 2.2: Customer Profile & Account Management (Backend)', () => {
     expect(spoofQuery.status).toBe(403);
     expect(spoofQuery.body.error.code).toBe('CUSTOMER_IDENTITY_MISMATCH');
   });
+
+  it('persists, validates, and clears preferredPincode on customer profile', async () => {
+    if (!isDbConnected) return;
+
+    const invalidRes = await request(app)
+      .patch('/api/v1/customer/profile')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ preferredPincode: '5600' });
+    expect(invalidRes.status).toBe(400);
+
+    const setRes = await request(app)
+      .patch('/api/v1/customer/profile')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ preferredPincode: '560037' });
+    expect(setRes.status).toBe(200);
+    expect(setRes.body.data.preferredPincode).toBe('560037');
+
+    const getRes = await request(app)
+      .get('/api/v1/customer/profile')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.preferredPincode).toBe('560037');
+
+    const clearRes = await request(app)
+      .patch('/api/v1/customer/profile')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ preferredPincode: null });
+    expect(clearRes.status).toBe(200);
+    expect(clearRes.body.data.preferredPincode).toBeNull();
+  });
 });

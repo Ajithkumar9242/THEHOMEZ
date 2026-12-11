@@ -39,6 +39,7 @@ export interface AddressFormModalProps {
   isOpen: boolean;
   mode: 'create' | 'edit';
   initialAddress?: ICustomerAddressDto | null;
+  defaultPhone?: string | null;
   isFirstAddress?: boolean;
   isSaving: boolean;
   serverError: string | null;
@@ -66,6 +67,7 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
   isOpen,
   mode,
   initialAddress = null,
+  defaultPhone = null,
   isFirstAddress = false,
   isSaving,
   serverError,
@@ -74,11 +76,13 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
   onSubmit,
   onClose,
 }) => {
-  const [values, setValues] = useState<AddressFormValues>(() =>
-    mode === 'edit' && initialAddress
-      ? addressDtoToFormValues(initialAddress)
-      : createEmptyAddressFormValues(isFirstAddress),
-  );
+  const [values, setValues] = useState<AddressFormValues>(() => {
+    if (mode === 'edit' && initialAddress) {
+      return addressDtoToFormValues(initialAddress);
+    }
+    const base = createEmptyAddressFormValues(isFirstAddress);
+    return defaultPhone ? { ...base, phone: defaultPhone } : base;
+  });
   const [fieldErrors, setFieldErrors] = useState<AddressFormErrors>({});
 
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -93,13 +97,14 @@ export const AddressFormModal: React.FC<AddressFormModalProps> = ({
   // Reset form state whenever modal opens or target address changes
   useEffect(() => {
     if (!isOpen) return;
-    setValues(
-      mode === 'edit' && initialAddress
-        ? addressDtoToFormValues(initialAddress)
-        : createEmptyAddressFormValues(isFirstAddress),
-    );
+    if (mode === 'edit' && initialAddress) {
+      setValues(addressDtoToFormValues(initialAddress));
+    } else {
+      const base = createEmptyAddressFormValues(isFirstAddress);
+      setValues(defaultPhone ? { ...base, phone: defaultPhone } : base);
+    }
     setFieldErrors({});
-  }, [isOpen, mode, initialAddress, isFirstAddress]);
+  }, [isOpen, mode, initialAddress, isFirstAddress, defaultPhone]);
 
   // Focus management & Escape key handling (only capture/restore focus on open/close transitions)
   useEffect(() => {
