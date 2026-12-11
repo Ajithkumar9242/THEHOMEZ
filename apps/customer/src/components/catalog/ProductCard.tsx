@@ -32,6 +32,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     message?: string;
   }>({ status: 'idle' });
   const [isHovered, setIsHovered] = useState(false);
+  const [imgError, setImgError] = useState(false);
 
   const handleCardClick = () => {
     navigateToProduct(product.slug);
@@ -94,12 +95,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       >
         {/* Product Image */}
         <div className="thz-card-image-box">
-          {primaryImageUrl ? (
+          {primaryImageUrl && !imgError ? (
             <img
               src={primaryImageUrl}
               alt={product.title}
               className="thz-card-image"
               loading="lazy"
+              onError={() => setImgError(true)}
             />
           ) : (
             <div className="thz-card-image-placeholder" aria-label={`Material preview: ${product.title}`}>

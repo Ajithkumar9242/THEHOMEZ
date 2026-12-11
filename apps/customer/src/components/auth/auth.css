@@ -122,8 +122,8 @@
 }
 
 .thz-auth-brand-badge {
-  background-color: var(--thz-primary, #8b2626);
-  color: var(--thz-white, #ffffff);
+  background-color: var(--thz-primary, #B83B14);
+  color: #ffffff;
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -400,8 +400,8 @@
   width: 100%;
   min-height: var(--thz-touch-target, 44px);
   padding: 0 var(--thz-space-6, 24px);
-  background-color: var(--thz-primary, #8b2626);
-  color: var(--thz-white, #ffffff);
+  background-color: var(--thz-primary, #B83B14);
+  color: #ffffff;
   border: none;
   border-radius: var(--thz-radius-md, 6px);
   font-size: 1rem;

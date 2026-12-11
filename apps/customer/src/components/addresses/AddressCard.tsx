@@ -7,6 +7,15 @@
  */
 
 import React from 'react';
+import {
+  FiCheckCircle,
+  FiEdit2,
+  FiHome,
+  FiInfo,
+  FiMapPin,
+  FiPhone,
+  FiTrash2,
+} from 'react-icons/fi';
 import type { ICustomerAddressDto } from '@thehomez/shared-types';
 
 export interface AddressCardProps {
@@ -29,6 +38,7 @@ export const AddressCard: React.FC<AddressCardProps> = ({
   onDelete,
 }) => {
   const busy = isSettingDefault || isDeleting;
+  const isHomeLabel = address.label.toLowerCase().includes('home');
 
   return (
     <article
@@ -38,10 +48,20 @@ export const AddressCard: React.FC<AddressCardProps> = ({
     >
       <div className="thz-address-card-header">
         <div className="thz-address-card-title-row">
-          <h2 className="thz-address-card-label">{address.label}</h2>
+          <h2 className="thz-address-card-label">
+            {isHomeLabel ? (
+              <FiHome size={16} aria-hidden="true" style={{ color: 'var(--thz-primary)' }} />
+            ) : (
+              <FiMapPin size={16} aria-hidden="true" style={{ color: 'var(--thz-primary)' }} />
+            )}
+            <span>{address.label}</span>
+          </h2>
           <div className="thz-address-badges">
             {address.isDefault ? (
-              <span className="thz-address-badge default">Default</span>
+              <span className="thz-address-badge default">
+                <FiCheckCircle size={12} aria-hidden="true" />
+                <span>Default</span>
+              </span>
             ) : null}
             {address.isServiceable && address.serviceArea ? (
               <span className="thz-address-badge serviceable">
@@ -57,7 +77,13 @@ export const AddressCard: React.FC<AddressCardProps> = ({
       <div className="thz-address-card-body">
         <p className="thz-address-recipient">
           <strong>{address.recipientName}</strong>
-          <span className="thz-mono thz-address-phone">{address.phone}</span>
+          <span
+            className="thz-mono thz-address-phone"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+          >
+            <FiPhone size={12} aria-hidden="true" />
+            <span>{address.phone}</span>
+          </span>
         </p>
 
         <address className="thz-address-lines">
@@ -107,7 +133,8 @@ export const AddressCard: React.FC<AddressCardProps> = ({
           disabled={busy}
           aria-label={`View details for ${address.label}`}
         >
-          Details
+          <FiInfo size={14} aria-hidden="true" />
+          <span>Details</span>
         </button>
 
         <button
@@ -117,7 +144,8 @@ export const AddressCard: React.FC<AddressCardProps> = ({
           disabled={busy}
           aria-label={`Edit ${address.label}`}
         >
-          Edit
+          <FiEdit2 size={14} aria-hidden="true" />
+          <span>Edit</span>
         </button>
 
         {!address.isDefault ? (
@@ -129,7 +157,8 @@ export const AddressCard: React.FC<AddressCardProps> = ({
             aria-busy={isSettingDefault}
             aria-label={`Set ${address.label} as default address`}
           >
-            {isSettingDefault ? 'Setting Default…' : 'Set as Default'}
+            <FiCheckCircle size={14} aria-hidden="true" />
+            <span>{isSettingDefault ? 'Setting Default…' : 'Set as Default'}</span>
           </button>
         ) : null}
 
@@ -140,7 +169,8 @@ export const AddressCard: React.FC<AddressCardProps> = ({
           disabled={busy}
           aria-label={`Delete ${address.label}`}
         >
-          Delete
+          <FiTrash2 size={14} aria-hidden="true" />
+          <span>Delete</span>
         </button>
       </div>
     </article>

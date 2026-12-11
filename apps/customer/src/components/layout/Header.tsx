@@ -7,8 +7,9 @@
  * - Right: Delivery PIN pill, ThemeToggle, Profile icon with dropdown, and Cart icon with count badge
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import type { ICategoryTreeItem } from '@thehomez/shared-types';
 import {
   FiHome,
   FiLogOut,
@@ -31,11 +32,22 @@ export interface HeaderProps {
   isCategoryDrawerOpen?: boolean;
 }
 
+const DEFAULT_NAV_CATEGORIES = [
+  { slug: 'structural-steel', name: 'Structural Steel' },
+  { slug: 'cement-concrete', name: 'Cement & Concrete' },
+  { slug: 'masonry-blocks', name: 'Masonry & Bricks' },
+  { slug: 'plumbing-sanitary', name: 'Plumbing & Sanitary' },
+  { slug: 'electrical', name: 'Electrical' },
+];
+
 export const Header: React.FC<HeaderProps> = ({
   onOpenCategoryDrawer,
   isCategoryDrawerOpen = false,
 }) => {
   const {
+    apiClient,
+    currentView,
+    plpFilters,
     pincode,
     serviceArea,
     isServiceable,
@@ -44,6 +56,7 @@ export const Header: React.FC<HeaderProps> = ({
     navigateToHome,
     navigateToSearch,
     navigateToPlp,
+    navigateToCategory,
     navigateToAccount,
     navigateToAddresses,
     navigateToOrders,
@@ -57,7 +70,32 @@ export const Header: React.FC<HeaderProps> = ({
   const [searchInput, setSearchInput] = useState('');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [fallbackDrawerOpen, setFallbackDrawerOpen] = useState(false);
+  const [categories, setCategories] = useState<ICategoryTreeItem[]>([]);
   const profileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof apiClient?.getCategories !== 'function') return;
+    void apiClient
+      .getCategories()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res)) {
+          setCategories(res);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient]);
+
+  const navCategories = useMemo(() => {
+    const active = [...categories]
+      .filter((c) => c.isActive)
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .map((c) => ({ slug: c.slug, name: c.name }));
+    return active.length > 0 ? active.slice(0, 8) : DEFAULT_NAV_CATEGORIES;
+  }, [categories]);
 
   // Close profile dropdown on Escape or outside click
   useEffect(() => {
@@ -158,11 +196,11 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="thz-header" role="banner">
-      <div className="thz-header-content">
-        <div className="thz-header-brand-cluster">
+      <div className="thz-header-inner thz-header-content">
+        <div className="thz-header-left thz-header-brand-cluster">
           <button
             type="button"
-            className="thz-mobile-menu-trigger"
+            className="thz-menu-trigger thz-mobile-menu-trigger"
             onClick={handleOpenMenu}
             aria-label="Open navigation menu"
             aria-expanded={onOpenCategoryDrawer ? isCategoryDrawerOpen : fallbackDrawerOpen}
@@ -171,19 +209,20 @@ export const Header: React.FC<HeaderProps> = ({
             <FiMenu size={18} aria-hidden="true" />
           </button>
 
-          {/* Brand Logo + compact TRADE badge */}
           <button
             type="button"
-            className="thz-logo"
+            className="thz-brand-btn thz-logo"
             onClick={navigateToHome}
             aria-label="TheHomez Home"
             title="TheHomez Home"
           >
-            <span className="thz-logo-mark" aria-hidden="true">
-              <FiHome size={18} />
+            <span className="thz-brand-monogram thz-logo-mark" aria-hidden="true">
+              TH
             </span>
-            <span>TheHomez</span>
-            <span className="thz-logo-badge">TRADE</span>
+            <span className="thz-brand-text-group">
+              <span className="thz-brand-wordmark">TheHomez</span>
+              <span className="thz-brand-tag thz-logo-badge">TRADE</span>
+            </span>
           </button>
         </div>
 
@@ -218,7 +257,8 @@ export const Header: React.FC<HeaderProps> = ({
           ) : null}
           <button
             type="submit"
-            className="thz-search-button"
+            className="thz-btn-compact thz-search-button"
+            style={{ display: 'none' }}
             aria-label="Submit search"
             disabled={searchInput.trim().length < 2}
           >
@@ -228,7 +268,6 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right Header Actions */}
         <div className="thz-header-actions">
-          {/* Delivery PIN / Location Pill */}
           <button
             type="button"
             className={locationPillClass}
@@ -236,18 +275,17 @@ export const Header: React.FC<HeaderProps> = ({
             aria-label={locationAriaLabel}
             title={locationAriaLabel}
           >
-            <FiMapPin size={18} aria-hidden="true" />
+            <FiMapPin size={16} aria-hidden="true" />
             <span className="thz-location-pill-text">{locationPillText}</span>
           </button>
 
           <ThemeToggle />
 
-          {/* Profile Icon with Dropdown */}
           {auth?.isAuthenticated && auth.user ? (
-            <div className="thz-profile-dropdown-wrap" ref={profileRef}>
+            <div className="thz-profile-menu-wrap thz-profile-dropdown-wrap" ref={profileRef}>
               <button
                 type="button"
-                className="thz-account-pill thz-profile-trigger"
+                className="thz-icon-btn thz-account-pill thz-profile-trigger"
                 onClick={() => setProfileMenuOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={profileMenuOpen}
@@ -268,10 +306,13 @@ export const Header: React.FC<HeaderProps> = ({
                     exit={{ opacity: 0, y: -4 }}
                     transition={{ duration: 0.15 }}
                   >
-                    <div className="thz-profile-dropdown-head">
-                      <span className="thz-profile-dropdown-phone">{formattedUserPhone}</span>
+                    <div className="thz-profile-dropdown-header thz-profile-dropdown-head">
+                      <div className="thz-profile-dropdown-title">Signed In</div>
+                      <div className="thz-profile-dropdown-phone">{formattedUserPhone}</div>
                       {customerSegment === 'B2B' ? (
-                        <span className="thz-segment-badge b2b">B2B</span>
+                        <span className="thz-brand-tag" style={{ marginTop: '4px', display: 'inline-block' }}>
+                          B2B Trade
+                        </span>
                       ) : null}
                     </div>
                     <button
@@ -327,18 +368,17 @@ export const Header: React.FC<HeaderProps> = ({
           ) : (
             <button
               type="button"
-              className="thz-auth-signin-btn"
+              className="thz-btn-secondary thz-auth-signin-btn"
               onClick={handleSignInClick}
               aria-label="Sign in with phone OTP"
               title="Sign in with phone OTP"
               aria-busy={auth?.isInitializing ?? false}
             >
-              <FiUser size={18} aria-hidden="true" />
+              <FiUser size={16} aria-hidden="true" />
               <span className="thz-auth-signin-label">Sign In</span>
             </button>
           )}
 
-          {/* Separate Always-Accessible Cart Icon Button */}
           <button
             type="button"
             className="thz-cart-header-btn"
@@ -361,12 +401,37 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
+      {/* Desktop Horizontal Category Navigation Strip */}
+      <nav className="thz-catnav-bar" aria-label="Primary catalog categories">
+        <div className="thz-catnav-inner">
+          <button
+            type="button"
+            className={`thz-catnav-link${currentView === 'plp' && !plpFilters.category ? ' active' : ''}`}
+            onClick={() => navigateToPlp({})}
+          >
+            All Materials
+          </button>
+          {navCategories.map((cat) => (
+            <button
+              key={cat.slug}
+              type="button"
+              className={`thz-catnav-link${
+                currentView === 'plp' && plpFilters.category === cat.slug ? ' active' : ''
+              }`}
+              onClick={() => navigateToCategory(cat.slug)}
+            >
+              {cat.name}
+            </button>
+          ))}
+        </div>
+      </nav>
+
       {/* Fallback mobile drawer when Header is rendered standalone without CategorySidebar */}
       {!onOpenCategoryDrawer && (
         <AnimatePresence>
           {fallbackDrawerOpen && (
             <motion.div
-              className="thz-mobile-drawer-backdrop"
+              className="thz-drawer-backdrop thz-mobile-drawer-backdrop"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -376,7 +441,7 @@ export const Header: React.FC<HeaderProps> = ({
               }}
             >
               <motion.nav
-                className="thz-mobile-drawer"
+                className="thz-nav-drawer thz-mobile-drawer"
                 role="dialog"
                 aria-modal="true"
                 aria-label="Storefront Menu"
@@ -385,26 +450,26 @@ export const Header: React.FC<HeaderProps> = ({
                 exit={{ x: '-100%' }}
                 transition={{ duration: 0.18, ease: 'easeOut' }}
               >
-                <div className="thz-mobile-drawer-header">
-                  <span className="thz-logo">
-                    <span className="thz-logo-mark" aria-hidden="true">
-                      <FiHome size={17} />
+                <div className="thz-nav-drawer-header thz-mobile-drawer-header">
+                  <span className="thz-brand-btn">
+                    <span className="thz-brand-monogram" aria-hidden="true">
+                      <FiHome size={16} />
                     </span>
-                    <span>TheHomez</span>
+                    <span className="thz-brand-wordmark">TheHomez</span>
                   </span>
                   <button
                     type="button"
-                    className="thz-mobile-drawer-close"
+                    className="thz-icon-btn thz-mobile-drawer-close"
                     onClick={() => setFallbackDrawerOpen(false)}
                     aria-label="Close navigation menu"
                   >
                     <FiX size={20} aria-hidden="true" />
                   </button>
                 </div>
-                <div className="thz-mobile-drawer-body">
+                <div className="thz-nav-drawer-body thz-mobile-drawer-body">
                   <button
                     type="button"
-                    className="thz-mobile-drawer-link"
+                    className="thz-nav-drawer-item thz-mobile-drawer-link"
                     onClick={() => {
                       setFallbackDrawerOpen(false);
                       navigateToHome();
@@ -414,7 +479,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                   <button
                     type="button"
-                    className="thz-mobile-drawer-link"
+                    className="thz-nav-drawer-item thz-mobile-drawer-link"
                     onClick={() => {
                       setFallbackDrawerOpen(false);
                       navigateToPlp({});

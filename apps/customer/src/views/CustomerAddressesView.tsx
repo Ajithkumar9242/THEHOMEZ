@@ -12,6 +12,15 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  FiAlertCircle,
+  FiCheckCircle,
+  FiInfo,
+  FiMapPin,
+  FiPlus,
+  FiRefreshCw,
+} from 'react-icons/fi';
 import {
   MAX_ADDRESSES_PER_CUSTOMER,
   type ICreateCustomerAddressDto,
@@ -311,17 +320,25 @@ export const CustomerAddressesView: React.FC = () => {
     }
   };
 
+  const prefersReducedMotion = useReducedMotion();
+
   return (
-    <section className="thz-account-section" aria-labelledby="thz-addresses-heading">
+    <motion.section
+      className="thz-account-section"
+      aria-labelledby="thz-addresses-heading"
+      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+    >
       <nav className="thz-breadcrumb-nav" aria-label="Breadcrumb">
         <button type="button" className="thz-breadcrumb-btn" onClick={navigateToHome}>
           Home
         </button>
-        <span aria-hidden="true">/</span>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
         <button type="button" className="thz-breadcrumb-btn" onClick={navigateToAccount}>
           My Account
         </button>
-        <span aria-hidden="true">/</span>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
         <span className="thz-breadcrumb-current">Saved Addresses</span>
       </nav>
 
@@ -355,14 +372,15 @@ export const CustomerAddressesView: React.FC = () => {
                 : 'Add a new delivery address'
             }
           >
-            + Add New Address
+            <FiPlus size={16} aria-hidden="true" />
+            <span>Add New Address</span>
           </button>
         </div>
       </div>
 
       {atAddressLimit && !isLoadingList ? (
         <div className="thz-notice-banner warning" role="status">
-          <span aria-hidden="true">ℹ️</span>
+          <FiInfo size={18} aria-hidden="true" style={{ color: 'var(--thz-warning)', flexShrink: 0 }} />
           <span>
             You have reached the maximum of {MAX_ADDRESSES_PER_CUSTOMER} saved addresses. Delete an
             existing address to add a new one.
@@ -372,7 +390,7 @@ export const CustomerAddressesView: React.FC = () => {
 
       {successMessage ? (
         <div className="thz-notice-banner success" role="status" aria-live="polite">
-          <span aria-hidden="true">✓</span>
+          <FiCheckCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-success)', flexShrink: 0 }} />
           <p style={{ flex: 1, fontSize: '0.9rem', fontWeight: 500 }}>{successMessage}</p>
           <button
             type="button"
@@ -387,7 +405,7 @@ export const CustomerAddressesView: React.FC = () => {
 
       {pageError ? (
         <div className="thz-notice-banner error" role="alert">
-          <span aria-hidden="true">⚠️</span>
+          <FiAlertCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-danger)', flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <strong>Action failed</strong>
             <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>{pageError}</p>
@@ -414,6 +432,7 @@ export const CustomerAddressesView: React.FC = () => {
         </div>
       ) : loadError ? (
         <div className="thz-address-error-panel" role="alert">
+          <FiAlertCircle size={28} aria-hidden="true" style={{ color: 'var(--thz-danger)' }} />
           <h2>Unable to load saved addresses</h2>
           <p>{loadError}</p>
           <button
@@ -423,16 +442,14 @@ export const CustomerAddressesView: React.FC = () => {
               void loadAddresses();
             }}
           >
-            Retry
+            <FiRefreshCw size={15} aria-hidden="true" />
+            <span>Retry</span>
           </button>
         </div>
       ) : addresses.length === 0 ? (
         <div className="thz-address-empty-state" role="status">
           <div className="thz-address-empty-icon" aria-hidden="true">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--thz-text-muted)' }}>
-              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-              <circle cx="12" cy="10" r="3" />
-            </svg>
+            <FiMapPin size={26} />
           </div>
           <h2 className="thz-address-empty-title">No saved delivery addresses yet</h2>
           <p className="thz-address-empty-copy">
@@ -440,7 +457,8 @@ export const CustomerAddressesView: React.FC = () => {
             contacts, and heavy-vehicle access notes.
           </p>
           <button type="button" className="thz-btn-primary" onClick={openCreateModal}>
-            Add Your First Address
+            <FiPlus size={16} aria-hidden="true" />
+            <span>Add Your First Address</span>
           </button>
         </div>
       ) : (
@@ -501,6 +519,6 @@ export const CustomerAddressesView: React.FC = () => {
         }}
         onCancel={closeDeleteDialog}
       />
-    </section>
+    </motion.section>
   );
 };

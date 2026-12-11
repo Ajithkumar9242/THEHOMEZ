@@ -5,6 +5,18 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  FiAlertCircle,
+  FiChevronLeft,
+  FiChevronRight,
+  FiClock,
+  FiFilter,
+  FiMapPin,
+  FiPackage,
+  FiRefreshCw,
+  FiShoppingBag,
+} from 'react-icons/fi';
 import {
   ParentOrderStatus,
   formatPaiseToINR,
@@ -52,7 +64,9 @@ function getOrderStatusBadgeClass(status: ParentOrderStatus): string {
 
 export const CustomerOrdersView: React.FC = () => {
   const { authorizedFetch } = useAuth();
-  const { navigateToHome, navigateToPlp, navigateToOrderDetail, navigateToLogin } = useStorefront();
+  const { navigateToHome, navigateToAccount, navigateToPlp, navigateToOrderDetail, navigateToLogin } =
+    useStorefront();
+  const prefersReducedMotion = useReducedMotion();
 
   const orderClient = useMemo(
     () => new OrderClient({ fetchWithAuth: authorizedFetch }),
@@ -83,7 +97,11 @@ export const CustomerOrdersView: React.FC = () => {
           setData(result);
         }
       } catch (err) {
-        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError') || (err instanceof Error && err.name === 'AbortError')) {
+        if (
+          signal?.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
           return;
         }
         if (err instanceof OrderApiError && err.status === 401) {
@@ -114,33 +132,51 @@ export const CustomerOrdersView: React.FC = () => {
   };
 
   return (
-    <div className="thz-account-page">
-      <nav className="thz-breadcrumb" aria-label="Breadcrumb">
+    <motion.section
+      className="thz-account-page"
+      aria-labelledby="thz-orders-heading"
+      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+    >
+      <nav className="thz-breadcrumb-nav" aria-label="Breadcrumb">
         <button type="button" className="thz-breadcrumb-btn" onClick={navigateToHome}>
-          Storefront
+          Home
         </button>
-        <span aria-hidden="true">/</span>
-        <span>Order History</span>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
+        <button type="button" className="thz-breadcrumb-btn" onClick={navigateToAccount}>
+          My Account
+        </button>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
+        <span className="thz-breadcrumb-current">My Orders</span>
       </nav>
 
       <AccountNavigation activeTab="orders" />
 
       <div className="thz-account-header-card">
-        <div className="thz-account-header-info">
-          <span className="thz-account-kicker">CUSTOMER ORDERS</span>
-          <h1 className="thz-account-title">Order History &amp; Tracking</h1>
+        <div>
+          <span className="thz-account-kicker">Customer Orders</span>
+          <h1 id="thz-orders-heading" className="thz-account-title">
+            My Orders
+          </h1>
           <p className="thz-account-subtitle">
             View your placed orders, fulfilment progress, and delivery site details.
           </p>
         </div>
 
-        <div className="thz-orders-filter-bar">
-          <label htmlFor="thz-order-status-filter" className="thz-orders-filter-label">
-            Status
+        <div className="thz-orders-filter-bar" style={{ marginBottom: 0 }}>
+          <label
+            htmlFor="thz-order-status-filter"
+            className="thz-orders-filter-label"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            <FiFilter size={13} aria-hidden="true" />
+            <span>Status</span>
           </label>
           <select
             id="thz-order-status-filter"
             className="thz-select-input"
+            style={{ width: 'auto', minWidth: '180px' }}
             value={statusFilter}
             onChange={handleStatusChange}
           >
@@ -155,33 +191,39 @@ export const CustomerOrdersView: React.FC = () => {
       </div>
 
       {isLoading ? (
-        <div className="thz-account-card" role="status" aria-live="polite">
-          <p>Loading your orders...</p>
+        <div className="thz-orders-list" role="status" aria-live="polite" aria-label="Loading your orders">
+          {[1, 2].map((i) => (
+            <div key={i} className="thz-skeleton-card" style={{ height: '160px' }} />
+          ))}
         </div>
       ) : errorMessage ? (
-        <div className="thz-account-card" role="alert">
-          <div className="thz-auth-alert thz-auth-alert-error">
-            <span>{errorMessage}</span>
+        <div className="thz-notice-banner error" role="alert">
+          <FiAlertCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-danger)', flexShrink: 0 }} />
+          <div style={{ flex: 1 }}>
+            <strong>Unable to load orders</strong>
+            <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>{errorMessage}</p>
           </div>
-          <div className="thz-account-card-actions">
-            <button
-              type="button"
-              className="thz-btn-primary"
-              onClick={() => setReloadKey((k) => k + 1)}
-            >
-              Retry
-            </button>
-          </div>
+          <button
+            type="button"
+            className="thz-btn-primary"
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            <FiRefreshCw size={15} aria-hidden="true" />
+            <span>Retry</span>
+          </button>
         </div>
       ) : !data || data.items.length === 0 ? (
-        <div className="thz-account-card">
-          <h2 className="thz-account-card-title">No Orders Found</h2>
-          <p className="thz-account-card-desc">
+        <div className="thz-address-empty-state" role="status">
+          <div className="thz-address-empty-icon" aria-hidden="true">
+            <FiPackage size={26} />
+          </div>
+          <h2 className="thz-address-empty-title">No Orders Found</h2>
+          <p className="thz-address-empty-copy">
             {statusFilter
               ? `You have no orders matching status "${formatStatusLabel(statusFilter)}".`
               : 'You have not placed any orders yet.'}
           </p>
-          <div className="thz-account-card-actions">
+          <div className="thz-empty-actions">
             {statusFilter ? (
               <button
                 type="button"
@@ -199,7 +241,8 @@ export const CustomerOrdersView: React.FC = () => {
                 className="thz-btn-primary"
                 onClick={() => navigateToPlp({})}
               >
-                Browse Construction Materials
+                <FiShoppingBag size={16} aria-hidden="true" />
+                <span>Browse Construction Materials</span>
               </button>
             )}
           </div>
@@ -207,19 +250,33 @@ export const CustomerOrdersView: React.FC = () => {
       ) : (
         <>
           <div className="thz-orders-list" aria-label="Order history list">
-            {data.items.map((order: ICustomerOrderListItemDto) => (
-              <article key={order.orderNumber} className="thz-account-card thz-order-card">
+            {data.items.map((order: ICustomerOrderListItemDto, idx: number) => (
+              <motion.article
+                key={order.orderNumber}
+                className="thz-account-card thz-order-card"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0 : 0.18,
+                  delay: prefersReducedMotion ? 0 : Math.min(idx * 0.04, 0.2),
+                }}
+              >
                 <div className="thz-order-card-header">
                   <div>
                     <span className="thz-order-number-label">Order Number</span>
                     <h2 className="thz-order-number">{order.orderNumber}</h2>
-                    <p className="thz-order-date">Placed on {formatOrderDate(order.createdAt)}</p>
+                    <p className="thz-order-date" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <FiClock size={12} aria-hidden="true" />
+                      <span>Placed on {formatOrderDate(order.createdAt)}</span>
+                    </p>
                   </div>
                   <div className="thz-order-card-status">
                     <span className={getOrderStatusBadgeClass(order.orderStatus)}>
                       {formatStatusLabel(order.orderStatus)}
                     </span>
-                    <span className="thz-order-total">{formatPaiseToINR(order.grandTotalPaise)}</span>
+                    {typeof order.grandTotalPaise === 'number' ? (
+                      <span className="thz-order-total">{formatPaiseToINR(order.grandTotalPaise)}</span>
+                    ) : null}
                   </div>
                 </div>
 
@@ -234,18 +291,22 @@ export const CustomerOrdersView: React.FC = () => {
                   </div>
                   <div className="thz-account-detail-row">
                     <dt>Delivery Location</dt>
-                    <dd>
-                      {order.deliveryCity} ({order.deliveryPincode})
+                    <dd style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <FiMapPin size={13} aria-hidden="true" />
+                      <span>{`${order.deliveryCity} (${order.deliveryPincode})`}</span>
                     </dd>
                   </div>
                   <div className="thz-account-detail-row">
                     <dt>Fulfilment</dt>
-                    <dd>
-                      {order.fulfilmentUnitCount > 0
-                        ? `${order.fulfilmentUnitCount} shipment${order.fulfilmentUnitCount > 1 ? 's' : ''} (${order.fulfilmentStatuses
-                            .map((s) => formatStatusLabel(s))
-                            .join(', ')})`
-                        : 'Pending fulfilment assignment'}
+                    <dd style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <FiPackage size={13} aria-hidden="true" />
+                      <span>
+                        {order.fulfilmentUnitCount > 0
+                          ? `${order.fulfilmentUnitCount} shipment${order.fulfilmentUnitCount > 1 ? 's' : ''} (${order.fulfilmentStatuses
+                              .map((s) => formatStatusLabel(s))
+                              .join(', ')})`
+                          : 'Pending fulfilment assignment'}
+                      </span>
                     </dd>
                   </div>
                 </dl>
@@ -256,10 +317,11 @@ export const CustomerOrdersView: React.FC = () => {
                     className="thz-btn-primary"
                     onClick={() => navigateToOrderDetail(order.orderNumber)}
                   >
-                    Order Details &amp; Tracking
+                    <span>Order Details &amp; Tracking</span>
+                    <FiChevronRight size={16} aria-hidden="true" />
                   </button>
                 </div>
-              </article>
+              </motion.article>
             ))}
           </div>
 
@@ -270,7 +332,8 @@ export const CustomerOrdersView: React.FC = () => {
               disabled={!data.hasPrevPage}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
             >
-              Previous
+              <FiChevronLeft size={15} aria-hidden="true" />
+              <span>Previous</span>
             </button>
             <span className="thz-pagination-info">
               Page {data.page} of {data.totalPages} ({data.total} order{data.total === 1 ? '' : 's'})
@@ -281,11 +344,12 @@ export const CustomerOrdersView: React.FC = () => {
               disabled={!data.hasNextPage}
               onClick={() => setPage((p) => p + 1)}
             >
-              Next
+              <span>Next</span>
+              <FiChevronRight size={15} aria-hidden="true" />
             </button>
           </div>
         </>
       )}
-    </div>
+    </motion.section>
   );
 };

@@ -8,6 +8,21 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  FiAlertCircle,
+  FiCheckCircle,
+  FiChevronRight,
+  FiEdit2,
+  FiLogOut,
+  FiMail,
+  FiMapPin,
+  FiPackage,
+  FiPhone,
+  FiRefreshCw,
+  FiShoppingBag,
+  FiUser,
+} from 'react-icons/fi';
 import {
   updateCustomerProfileSchema,
   type ICustomerProfileDto,
@@ -216,15 +231,29 @@ export const CustomerAccountView: React.FC = () => {
   };
 
   const displayedError = actionError ?? authError?.message ?? null;
+  const prefersReducedMotion = useReducedMotion();
+  const initials = displayedName
+    ? displayedName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p.charAt(0).toUpperCase())
+        .join('')
+    : 'TH';
 
   return (
-    <section className="thz-account-section" aria-labelledby="thz-account-heading">
+    <motion.section
+      className="thz-account-section"
+      aria-labelledby="thz-account-heading"
+      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+    >
       <nav className="thz-breadcrumb-nav" aria-label="Breadcrumb">
         <button type="button" className="thz-breadcrumb-btn" onClick={navigateToHome}>
           Home
         </button>
-        <span aria-hidden="true">/</span>
-        <span style={{ color: 'var(--thz-text-primary)', fontWeight: 600 }}>My Account</span>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
+        <span className="thz-breadcrumb-current">My Account</span>
       </nav>
 
       <AccountNavigation activeTab="overview" />
@@ -246,7 +275,8 @@ export const CustomerAccountView: React.FC = () => {
             className="thz-btn-secondary"
             onClick={() => navigateToPlp({})}
           >
-            Browse Catalogue
+            <FiShoppingBag size={16} aria-hidden="true" />
+            <span>Browse Catalogue</span>
           </button>
           <button
             type="button"
@@ -256,14 +286,51 @@ export const CustomerAccountView: React.FC = () => {
             }}
             disabled={isLoading}
           >
-            {isLoading ? 'Signing out…' : 'Sign Out'}
+            <FiLogOut size={16} aria-hidden="true" />
+            <span>{isLoading ? 'Signing out…' : 'Sign Out'}</span>
           </button>
         </div>
       </div>
 
+      {/* Compact Profile Summary Banner */}
+      <div className="thz-account-profile-banner">
+        <div className="thz-account-identity">
+          <div className="thz-account-avatar" aria-hidden="true">
+            {initials}
+          </div>
+          <div className="thz-account-identity-meta">
+            <div className="thz-account-identity-name">Account Overview</div>
+            <div className="thz-account-identity-sub">
+              <span className="thz-account-identity-chip">
+                <FiPhone size={13} aria-hidden="true" />
+                <span>Verified OTP Account</span>
+              </span>
+              <span className="thz-account-identity-chip">
+                <FiMail size={13} aria-hidden="true" />
+                <span>{displayedEmail ? 'Email linked' : 'Email not linked'}</span>
+              </span>
+              <span className="thz-account-segment-pill">
+                {displayedSegment === 'B2B' ? 'B2B Contractor' : 'Retail (B2C)'}
+              </span>
+            </div>
+          </div>
+        </div>
+        {!isEditing ? (
+          <button
+            type="button"
+            className="thz-btn-secondary"
+            onClick={handleStartEdit}
+            disabled={isRefreshingProfile || isLoading}
+          >
+            <FiEdit2 size={15} aria-hidden="true" />
+            <span>Edit Profile</span>
+          </button>
+        ) : null}
+      </div>
+
       {displayedError ? (
         <div className="thz-notice-banner error" role="alert">
-          <span aria-hidden="true">⚠️</span>
+          <FiAlertCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-danger)', flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <strong>Account Notice</strong>
             <p style={{ fontSize: '0.875rem', marginTop: '2px' }}>{displayedError}</p>
@@ -278,7 +345,8 @@ export const CustomerAccountView: React.FC = () => {
                 }}
                 disabled={isRefreshingProfile}
               >
-                Retry
+                <FiRefreshCw size={14} aria-hidden="true" />
+                <span>Retry</span>
               </button>
             ) : null}
             <button
@@ -297,7 +365,7 @@ export const CustomerAccountView: React.FC = () => {
 
       {actionMessage ? (
         <div className="thz-notice-banner success" role="status" aria-live="polite">
-          <span aria-hidden="true">✓</span>
+          <FiCheckCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-success)', flexShrink: 0 }} />
           <div style={{ flex: 1 }}>
             <p style={{ fontSize: '0.875rem', fontWeight: 500 }}>{actionMessage}</p>
           </div>
@@ -307,7 +375,10 @@ export const CustomerAccountView: React.FC = () => {
       <div className="thz-account-grid">
         <div className="thz-account-card">
           <div className="thz-account-card-header">
-            <h2 className="thz-account-card-title">Customer Profile</h2>
+            <h2 className="thz-account-card-title">
+              <FiUser size={16} aria-hidden="true" />
+              <span>Customer Profile</span>
+            </h2>
             <span className="thz-account-status-pill">{displayedStatus}</span>
           </div>
 
@@ -374,7 +445,8 @@ export const CustomerAccountView: React.FC = () => {
 
               <div className="thz-account-card-actions">
                 <button type="submit" className="thz-btn-primary" disabled={isSaving}>
-                  {isSaving ? 'Saving…' : 'Save Changes'}
+                  <FiCheckCircle size={15} aria-hidden="true" />
+                  <span>{isSaving ? 'Saving…' : 'Save Changes'}</span>
                 </button>
                 <button
                   type="button"
@@ -420,21 +492,14 @@ export const CustomerAccountView: React.FC = () => {
               <div className="thz-account-card-actions">
                 <button
                   type="button"
-                  className="thz-btn-primary"
-                  onClick={handleStartEdit}
-                  disabled={isRefreshingProfile || isLoading}
-                >
-                  Edit Profile
-                </button>
-                <button
-                  type="button"
                   className="thz-btn-secondary"
                   onClick={() => {
                     void handleRefreshProfile();
                   }}
                   disabled={isRefreshingProfile || isLoading}
                 >
-                  {isRefreshingProfile ? 'Syncing…' : 'Refresh Profile'}
+                  <FiRefreshCw size={15} aria-hidden="true" />
+                  <span>{isRefreshingProfile ? 'Syncing…' : 'Refresh Profile'}</span>
                 </button>
                 <button
                   type="button"
@@ -444,7 +509,8 @@ export const CustomerAccountView: React.FC = () => {
                   }}
                   disabled={isLoading}
                 >
-                  Sign Out All Devices
+                  <FiLogOut size={15} aria-hidden="true" />
+                  <span>Sign Out All Devices</span>
                 </button>
               </div>
             </>
@@ -453,7 +519,10 @@ export const CustomerAccountView: React.FC = () => {
 
         <div className="thz-account-card">
           <div className="thz-account-card-header">
-            <h2 className="thz-account-card-title">Delivery Localization</h2>
+            <h2 className="thz-account-card-title">
+              <FiMapPin size={16} aria-hidden="true" />
+              <span>Delivery Localization</span>
+            </h2>
             <span className="thz-account-segment-pill">
               {isServiceable === true
                 ? 'Serviceable'
@@ -482,14 +551,18 @@ export const CustomerAccountView: React.FC = () => {
 
           <div className="thz-account-card-actions">
             <button type="button" className="thz-btn-secondary" onClick={openLocationModal}>
-              {pincode ? 'Change Delivery PIN' : 'Select Delivery PIN'}
+              <FiMapPin size={15} aria-hidden="true" />
+              <span>{pincode ? 'Change Delivery PIN' : 'Select Delivery PIN'}</span>
             </button>
           </div>
         </div>
 
         <div className="thz-account-card">
           <div className="thz-account-card-header">
-            <h2 className="thz-account-card-title">Delivery Site Addresses</h2>
+            <h2 className="thz-account-card-title">
+              <FiMapPin size={16} aria-hidden="true" />
+              <span>Delivery Site Addresses</span>
+            </h2>
             <span className="thz-account-segment-pill">Address Book</span>
           </div>
 
@@ -500,14 +573,18 @@ export const CustomerAccountView: React.FC = () => {
 
           <div className="thz-account-card-actions">
             <button type="button" className="thz-btn-primary" onClick={navigateToAddresses}>
-              Manage Saved Addresses
+              <span>Manage Saved Addresses</span>
+              <FiChevronRight size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         <div className="thz-account-card">
           <div className="thz-account-card-header">
-            <h2 className="thz-account-card-title">Order History &amp; Tracking</h2>
+            <h2 className="thz-account-card-title">
+              <FiPackage size={16} aria-hidden="true" />
+              <span>Order History &amp; Tracking</span>
+            </h2>
             <span className="thz-account-segment-pill">Orders</span>
           </div>
 
@@ -518,11 +595,12 @@ export const CustomerAccountView: React.FC = () => {
 
           <div className="thz-account-card-actions">
             <button type="button" className="thz-btn-primary" onClick={navigateToOrders}>
-              View Order History
+              <span>View Order History</span>
+              <FiChevronRight size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
       </div>
-    </section>
+    </motion.section>
   );
 };
