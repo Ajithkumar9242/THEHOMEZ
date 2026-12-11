@@ -11,6 +11,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FiAlertCircle,
+  FiArrowRight,
+  FiMapPin,
+  FiRefreshCw,
+  FiShoppingBag,
+  FiX,
+} from 'react-icons/fi';
 import type { ICartValidationIssueDto, ICustomerAddressDto } from '@thehomez/shared-types';
 import { AddressClient } from '../api/address-client.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -203,17 +211,18 @@ export const CartView: React.FC = () => {
   return (
     <section className="thz-cart-page" aria-labelledby="thz-cart-page-title">
       {/* Breadcrumbs */}
-      <nav className="thz-breadcrumbs" aria-label="Breadcrumb">
+      <nav className="thz-breadcrumb-nav" aria-label="Breadcrumb">
         <button type="button" className="thz-breadcrumb-btn" onClick={navigateToHome}>
           Home
         </button>
-        <span aria-hidden="true">/</span>
-        <span aria-current="page">Shopping Cart</span>
+        <span className="thz-breadcrumb-separator" aria-hidden="true">/</span>
+        <span className="thz-breadcrumb-current" aria-current="page">Shopping Cart</span>
       </nav>
 
       {/* Page Header */}
       <header className="thz-cart-header">
         <div>
+          <span className="thz-section-eyebrow">Procurement Cart</span>
           <h1 id="thz-cart-page-title" className="thz-cart-title">
             Shopping Cart
           </h1>
@@ -231,24 +240,27 @@ export const CartView: React.FC = () => {
 
       {/* Success / Status Notice Banner */}
       {notice ? (
-        <div className="thz-account-notice success" role="status">
+        <div className="thz-notice-banner success" role="status">
           <span>{notice}</span>
           <button
             type="button"
-            className="thz-notice-dismiss"
+            className="thz-icon-btn thz-notice-dismiss"
             onClick={clearNotice}
             aria-label="Dismiss notification"
           >
-            ×
+            <FiX size={16} aria-hidden="true" />
           </button>
         </div>
       ) : null}
 
       {/* API Error Banner */}
       {error ? (
-        <div className="thz-account-error-banner" role="alert">
-          <div>
-            <strong>Cart Error:</strong> <span>{error}</span>
+        <div className="thz-notice-banner error" role="alert">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
+            <FiAlertCircle size={18} aria-hidden="true" style={{ color: 'var(--thz-danger)', flexShrink: 0 }} />
+            <div>
+              <strong>Cart Error:</strong> <span>{error}</span>
+            </div>
           </div>
           <div className="thz-cart-error-actions">
             <button
@@ -257,15 +269,16 @@ export const CartView: React.FC = () => {
               onClick={handleRetry}
               disabled={isLoading}
             >
-              Retry
+              <FiRefreshCw size={14} aria-hidden="true" />
+              <span>Retry</span>
             </button>
             <button
               type="button"
-              className="thz-notice-dismiss"
+              className="thz-icon-btn thz-notice-dismiss"
               onClick={clearError}
               aria-label="Dismiss error"
             >
-              ×
+              <FiX size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -274,29 +287,30 @@ export const CartView: React.FC = () => {
       {/* Initial Loading Skeleton */}
       {isLoading && !cart ? (
         <div className="thz-cart-loading" role="status" aria-label="Loading your shopping cart">
-          <div className="thz-skeleton-card thz-cart-skeleton-row" />
-          <div className="thz-skeleton-card thz-cart-skeleton-row" />
+          <div className="thz-skeleton-card thz-cart-skeleton-row" style={{ height: '140px' }} />
+          <div className="thz-skeleton-card thz-cart-skeleton-row" style={{ height: '140px' }} />
         </div>
       ) : null}
 
       {/* Hard Initial Load Failure State (no cached cart yet) */}
       {!isLoading && !cart && error ? (
         <div className="thz-cart-empty-card">
-          <div className="thz-cart-empty-icon" aria-hidden="true">
-            ⚠️
+          <div className="thz-empty-icon" aria-hidden="true">
+            <FiAlertCircle size={26} style={{ color: 'var(--thz-danger)' }} />
           </div>
           <h2>Unable to load your cart</h2>
           <p>{error}</p>
           <div className="thz-cart-empty-actions">
             <button type="button" className="thz-btn-primary" onClick={handleRetry}>
-              Retry Loading Cart
+              <FiRefreshCw size={15} aria-hidden="true" />
+              <span>Retry Loading Cart</span>
             </button>
             <button
               type="button"
               className="thz-btn-secondary"
               onClick={() => navigateToPlp({})}
             >
-              Browse Materials
+              <span>Browse Materials</span>
             </button>
           </div>
         </div>
@@ -305,13 +319,11 @@ export const CartView: React.FC = () => {
       {/* Empty Cart State */}
       {cart && cart.items.length === 0 ? (
         <div className="thz-cart-empty-card">
-            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--thz-text-muted)' }}>
-              <circle cx="9" cy="21" r="1" />
-              <circle cx="20" cy="21" r="1" />
-              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-            </svg>
+          <div className="thz-empty-icon" aria-hidden="true">
+            <FiShoppingBag size={26} />
+          </div>
           <h2>Your cart is empty</h2>
-          <p>
+          <p style={{ maxWidth: '46ch', color: 'var(--thz-text-secondary)', fontSize: '0.9375rem' }}>
             Explore cement, TMT steel, aggregates, and building supplies with live local hub
             availability.
           </p>
@@ -321,10 +333,12 @@ export const CartView: React.FC = () => {
               className="thz-btn-primary"
               onClick={() => navigateToPlp({})}
             >
-              Browse Materials
+              <span>Browse Materials</span>
+              <FiArrowRight size={15} aria-hidden="true" />
             </button>
             <button type="button" className="thz-btn-secondary" onClick={openLocationModal}>
-              {cart.pincode ? `Delivery PIN: ${cart.pincode}` : 'Set Delivery PIN'}
+              <FiMapPin size={15} aria-hidden="true" />
+              <span>{cart.pincode ? `Delivery PIN: ${cart.pincode}` : 'Set Delivery PIN'}</span>
             </button>
           </div>
         </div>

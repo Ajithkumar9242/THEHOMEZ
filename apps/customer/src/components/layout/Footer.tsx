@@ -8,9 +8,12 @@ import {
   FiArrowRight,
   FiCheckCircle,
   FiFileText,
-  FiHome,
   FiMapPin,
+  FiPackage,
   FiShield,
+  FiShoppingBag,
+  FiTruck,
+  FiUser,
 } from 'react-icons/fi';
 import { useStorefront } from '../../context/StorefrontContext.js';
 
@@ -19,6 +22,7 @@ export const Footer: React.FC = () => {
     navigateToHome,
     navigateToPlp,
     navigateToCategory,
+    navigateToCart,
     navigateToAccount,
     navigateToOrders,
     navigateToAddresses,
@@ -28,7 +32,7 @@ export const Footer: React.FC = () => {
   return (
     <footer className="thz-footer" role="contentinfo">
       <div className="thz-footer-grid">
-        {/* Brand & Hub Info */}
+        {/* About THEHOMEZ */}
         <div className="thz-footer-col thz-footer-brand-col">
           <button
             type="button"
@@ -36,27 +40,26 @@ export const Footer: React.FC = () => {
             onClick={navigateToHome}
             aria-label="TheHomez Home"
           >
-            <span className="thz-logo-mark" aria-hidden="true">
-              <FiHome size={18} />
+            <span className="thz-brand-monogram" aria-hidden="true">
+              TH
             </span>
             <span className="thz-footer-brand-name">TheHomez</span>
-            <span className="thz-logo-badge">TRADE</span>
+            <span className="thz-brand-tag">TRADE</span>
           </button>
           <p className="thz-footer-brand-desc">
-            Direct-from-hub construction materials marketplace. Supplying primary steel, certified
-            cement, masonry, plumbing, and electrical materials across Bengaluru with weighbridge
-            guarantee.
+            Direct-from-hub construction materials marketplace supplying structural steel, certified
+            cement, masonry, plumbing, and electrical supplies with GST-compliant invoicing.
           </p>
           <div className="thz-footer-hub-badge">
             <span className="thz-footer-status-dot" aria-hidden="true" />
             <FiMapPin size={14} aria-hidden="true" />
-            <span>Bengaluru Central Fulfillment Hub • Active Dispatch</span>
+            <span>Bengaluru Regional Fulfillment Network</span>
           </div>
         </div>
 
         {/* Shop by Category */}
         <div className="thz-footer-col">
-          <h3 className="thz-footer-heading">Shop by Category</h3>
+          <h3 className="thz-footer-heading">Shop Materials</h3>
           <ul className="thz-footer-links-list">
             <li>
               <button
@@ -116,58 +119,57 @@ export const Footer: React.FC = () => {
           </ul>
         </div>
 
-        {/* Account & Orders */}
+        {/* Customer Account & Orders */}
         <div className="thz-footer-col">
           <h3 className="thz-footer-heading">Account &amp; Orders</h3>
           <ul className="thz-footer-links-list">
             <li>
               <button type="button" className="thz-footer-link-btn" onClick={navigateToAccount}>
-                My Profile
+                <FiUser size={14} aria-hidden="true" />
+                <span>My Profile</span>
               </button>
             </li>
             <li>
               <button type="button" className="thz-footer-link-btn" onClick={navigateToOrders}>
-                My Orders
+                <FiPackage size={14} aria-hidden="true" />
+                <span>My Orders</span>
               </button>
             </li>
             <li>
               <button type="button" className="thz-footer-link-btn" onClick={navigateToAddresses}>
-                Saved Addresses
+                <FiMapPin size={14} aria-hidden="true" />
+                <span>Saved Addresses</span>
               </button>
             </li>
             <li>
-              <button type="button" className="thz-footer-link-btn" onClick={openLocationModal}>
-                Delivery PIN Serviceability
+              <button type="button" className="thz-footer-link-btn" onClick={navigateToCart}>
+                <FiShoppingBag size={14} aria-hidden="true" />
+                <span>My Cart</span>
               </button>
             </li>
           </ul>
         </div>
 
-        {/* Support & Legal */}
+        {/* Procurement & Delivery */}
         <div className="thz-footer-col">
-          <h3 className="thz-footer-heading">Support &amp; Legal</h3>
+          <h3 className="thz-footer-heading">Procurement &amp; Delivery</h3>
           <ul className="thz-footer-links-list">
             <li>
+              <button type="button" className="thz-footer-link-btn" onClick={openLocationModal}>
+                <FiMapPin size={14} aria-hidden="true" />
+                <span>Check Delivery PIN</span>
+              </button>
+            </li>
+            <li>
               <span className="thz-footer-static-item">
-                Bengaluru Regional Fulfillment &amp; Logistics Network
+                <FiTruck size={14} aria-hidden="true" style={{ flexShrink: 0, marginTop: '3px' }} />
+                <span>Scheduled jobsite &amp; hub dispatch</span>
               </span>
             </li>
             <li>
-              <span className="thz-footer-pending-item" aria-disabled="true">
-                <span>About TheHomez</span>
-                <span className="thz-footer-pending-tag">Pending</span>
-              </span>
-            </li>
-            <li>
-              <span className="thz-footer-pending-item" aria-disabled="true">
-                <span>Terms of Use</span>
-                <span className="thz-footer-pending-tag">Pending</span>
-              </span>
-            </li>
-            <li>
-              <span className="thz-footer-pending-item" aria-disabled="true">
-                <span>Privacy Policy</span>
-                <span className="thz-footer-pending-tag">Pending</span>
+              <span className="thz-footer-static-item">
+                <FiFileText size={14} aria-hidden="true" style={{ flexShrink: 0, marginTop: '3px' }} />
+                <span>GST-exclusive pricing for ITC billing</span>
               </span>
             </li>
           </ul>
@@ -181,7 +183,7 @@ export const Footer: React.FC = () => {
             © {new Date().getFullYear()} TheHomez Commercial Marketplace. All rights reserved.
           </strong>
           <p className="thz-footer-subcopy">
-            Bengaluru Central Hub • Direct-from-Hub Trade Storefront
+            Direct-from-Hub Building Materials &amp; Construction Supplies
           </p>
         </div>
         <div className="thz-footer-compliance-row">

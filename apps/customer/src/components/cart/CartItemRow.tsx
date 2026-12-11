@@ -10,6 +10,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { FiPackage, FiTrash2 } from 'react-icons/fi';
 import {
   formatPaiseToINR,
   type CartItemStatus,
@@ -80,6 +81,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
   const constraints = buildConstraintsFromCartItem(item);
   const [draftQuantity, setDraftQuantity] = useState<string>(item.quantity);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [imgError, setImgError] = useState<boolean>(false);
 
   // Sync draft quantity whenever server commits an authoritative quantity change
   useEffect(() => {
@@ -173,16 +175,17 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
       <div className="thz-cart-item-main">
         {/* Product Thumbnail */}
         <div className="thz-cart-item-media">
-          {item.imageUrl ? (
+          {item.imageUrl && !imgError ? (
             <img
               src={item.imageUrl}
               alt={item.title}
               className="thz-cart-item-img"
               loading="lazy"
+              onError={() => setImgError(true)}
             />
           ) : (
             <div className="thz-cart-item-placeholder" aria-hidden="true">
-              <span>🏗️</span>
+              <FiPackage size={20} />
               <span>{item.brand}</span>
             </div>
           )}
@@ -408,12 +411,13 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
 
         <button
           type="button"
-          className="thz-btn-danger-outline"
+          className="thz-btn-secondary thz-btn-danger-outline thz-btn-compact"
           onClick={handleRemoveClick}
           disabled={isRowDisabled}
           aria-label={`Remove ${item.title} from cart`}
         >
-          {isPending ? 'Updating…' : 'Remove'}
+          <FiTrash2 size={14} aria-hidden="true" />
+          <span>{isPending ? 'Updating…' : 'Remove'}</span>
         </button>
       </div>
 

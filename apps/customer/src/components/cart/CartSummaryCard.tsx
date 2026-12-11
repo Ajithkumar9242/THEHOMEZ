@@ -14,6 +14,7 @@
  */
 
 import React from 'react';
+import { FiAlertCircle, FiCheckCircle, FiMapPin } from 'react-icons/fi';
 import { formatPaiseToINR, type ICartSummaryDto } from '@thehomez/shared-types';
 
 export type CartValidationSummaryStatus = 'READY' | 'ACTION_NEEDED' | 'STALE' | 'UNVALIDATED';
@@ -58,7 +59,10 @@ export const CartSummaryCard: React.FC<CartSummaryCardProps> = ({
       {/* Delivery PIN Localization Status */}
       <div className={`thz-cart-location-box state-${cart.localizationState.toLowerCase()}`}>
         <div className="thz-cart-location-header">
-          <span className="thz-cart-location-label">Delivery PIN</span>
+          <span className="thz-cart-location-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <FiMapPin size={14} aria-hidden="true" />
+            <span>Delivery PIN</span>
+          </span>
           <button
             type="button"
             className="thz-link-btn"
@@ -70,12 +74,16 @@ export const CartSummaryCard: React.FC<CartSummaryCardProps> = ({
         </div>
 
         {cart.localizationState === 'SERVICEABLE' && cart.pincode && cart.serviceArea ? (
-          <div className="thz-cart-location-value serviceable">
-            ✓ {cart.pincode} — {cart.serviceArea.name} ({cart.serviceArea.code})
+          <div className="thz-cart-location-value serviceable" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <FiCheckCircle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span>
+              {cart.pincode} — {cart.serviceArea.name} ({cart.serviceArea.code})
+            </span>
           </div>
         ) : cart.localizationState === 'UNSERVICEABLE' && cart.pincode ? (
-          <div className="thz-cart-location-value unserviceable">
-            ⚠️ {cart.pincode} is outside active delivery service areas.
+          <div className="thz-cart-location-value unserviceable" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <FiAlertCircle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span>{cart.pincode} is outside active delivery service areas.</span>
           </div>
         ) : (
           <div className="thz-cart-location-value unlocalized">
